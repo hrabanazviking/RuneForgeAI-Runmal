@@ -153,3 +153,23 @@ pins migration head 0041 and `0042` absent.
 Battery `tests/test_p087_image_generation.py` plus
 neighbours (P-081, P-082, P-083, P-084, P-085, P-023) and
 the full suite — counts in `hidden_files/P087_EVIDENCE.md`.
+
+## Amendment 2 addendum (2026-11-28) — ComfyUI + SDNext roads
+
+Two diffusion roads now sit behind this plugin's provider shape,
+beside the P-087 local/deterministic providers:
+
+- `src/runmal/plugins/comfy_image.py` (Step 1): `ComfyUIProvider`
+  (road `comfyui_diffusion`) renders the house Chroma workflow
+  graph; `compose_image_prompt()` has the chat's connected
+  backend compose the drawing prompt from character/scene
+  context. Config `comfy_image.json` in the data dir.
+- `src/runmal/plugins/sdnext_image.py` (Step 2): `SDNextProvider`
+  (road `sdnext_diffusion`) renders through SDNext's
+  `/sdapi/v1/txt2img`; the checkpoint is selected per request
+  via `override_settings.sd_model_checkpoint`. Config
+  `sdnext_image.json` in the data dir. Backend selection lives
+  in `comfy_image.json`'s `backend` key with **sdnext the
+  default**; `build_image_provider()` builds the selected one.
+  The composed-prompt road is shared unchanged — only the
+  renderer swaps.
