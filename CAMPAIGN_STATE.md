@@ -23520,3 +23520,59 @@ P-162 BANKED - Character Face History
     remains Volmarr's to
     call and was never
     queued.
+
+## Amendment 2 — smart-prompt image roads (post-roadmap, Volmarr's order)
+
+- STEP 1 BANKED on main (merge 6f46ea3, ls-remote verified):
+  src/runmal/plugins/comfy_image.py — ComfyUIProvider (house
+  Chroma graph, config comfy_image.json in the data dir +
+  RUNMAL_COMFYUI_URL override, no address literals) +
+  compose_image_prompt() (the connected chat backend writes a
+  60–140-word scene prompt from character/scene context; the
+  COMPOSED prompt, never the raw trigger alone, is what draws;
+  trigger + composed prompt logged to
+  image_generation_log.jsonl). Battery at landing: amend2 +
+  P-087 31 passed; neighbour battery 507 passed, 12 skipped.
+  Real proof frame: runmal_comfy_proof.png (467,639 B, sha256
+  143115725edf891afc614294aae39dfdd59daa51f7895182eb7bd2483a7c072b)
+  in the SDNext app-support runmal folder.
+- STEP 2 BANKED (this entry): SDNext backend —
+  src/runmal/plugins/sdnext_image.py, SDNextProvider in the same
+  provider shape (road sdnext_diffusion, provider id sdnext):
+  POST {base}/sdapi/v1/txt2img with prompt, negative_prompt,
+  steps, cfg_scale, width, height, sampler_name, seed; the
+  config checkpoint rides PER REQUEST in override_settings
+  (sd_model_checkpoint, restore-afterwards) — never via
+  POST /sdapi/v1/options, which would mutate the server's
+  global state for every other client. Replies are base64;
+  decode + image sniff in decode_sdnext_image (non-image bytes
+  fail loudly). Config: sdnext_image.json in the data dir +
+  RUNMAL_SDNEXT_URL override; NO address literals in code.
+  Backend selection: comfy_image.json "backend" key —
+  "sdnext" | "comfyui", SDNext the DEFAULT (missing file/key/
+  unknown value all select SDNext); build_image_provider()
+  returns the selected provider. compose_image_prompt() is
+  reused UNCHANGED — only the renderer swaps.
+  Tests: tests/test_amend2_sdnext_image.py (12 recorded-
+  contract tests: payload shaping incl. override_settings,
+  config-from-file, default-backend, selection, base64 decode
+  + data-URI, error paths). Batteries: new + amend2 + P-087
+  43 passed; focused neighbours 296 passed; wide plugins/
+  assets/backends sweep 2595 passed, 3 skipped, 10 failed —
+  the 10 are PRE-EXISTING on main 6f46ea3 (verified identical
+  in the pristine forge seat: stale route-census / migration
+  pins vs the Amendment 1/2 + W-12 landings), not this slice.
+  REAL PROOF (2026-11-28): compose_image_prompt() via the
+  house Ollama llama3.2:3b (OllamaChatBackend) wrote a
+  141-word prompt ("Yrsa in the longhouse doorway at dawn");
+  SDNextProvider drew it through the real SDNext on
+  purpleraider (RealVisXL_V5.0_fp16, DPM++ 2M, 20 steps,
+  CFG 7, 832×1216, seed 42). Provider bytes: JPEG 832×1216,
+  220,275 B, sha256
+  1a64bc211beda08e734b35fcfd6b0f8d98c96687b6625fc8b14b51396e32890f
+  (SDNext's configured samples format is JPEG; the provider
+  accepts any sniffed image). Delivered proof frame
+  runmal_sdnext_proof.png is a lossless PNG re-encode of
+  those exact bytes: 1,130,988 B, sha256
+  e67edc8b5d4bc8a2fbe2cbbf1c9a19b8116ca0902df53191971f5604bcd7854b,
+  hash-verified on both machines after the pull.
