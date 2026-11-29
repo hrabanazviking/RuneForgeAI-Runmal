@@ -341,6 +341,14 @@ class RagService:
         self.base_path = Path(base_path) if base_path is not None else Path(os.environ.get("RUNMAL_DATA_DIR", ".runmal-data"))
         self.main_db_path = Path(main_db_path) if main_db_path is not None else self.base_path / "runmal.db"
         self._injected_backend = embedding_backend
+        # SPD-02: per-instance cache of per-store space counts for the
+        # retrieve path: store path string -> (st_mtime_ns, st_size,
+        # counts). The counts only change when the store mutates; the
+        # stat key catches any rewrite, and _sync_registry_counts drops
+        # the entry explicitly after this instance's own mutations.
+        # Plain dict, no locks: worst case under a race is one
+        # duplicate recount.
+        self._counts_cache: dict = {}
 
     def rag_dir(self) -> Path:
         return self.base_path / "rag"
@@ -430,8 +438,34 @@ class RagService:
         finally:
             conn.close()
 
+    def _read_space_counts_cached(self, character_id: str) -> dict:
+        """SPD-02: space counts for the rag_retrieve degradation gate.
+
+        Returns the cached counts when the store file's (mtime_ns,
+        size) still match the cached entry; otherwise recounts from
+        disk and refreshes the entry. A missing store file yields {}
+        and is not cached. Every other caller keeps using
+        _read_space_counts (true counts from disk).
+        """
+        path = self.store_path(character_id)
+        try:
+            stat = os.stat(path)
+        except OSError:
+            return {}
+        key = str(path)
+        entry = self._counts_cache.get(key)
+        if entry is not None and entry[0] == stat.st_mtime_ns and entry[1] == stat.st_size:
+            return entry[2]
+        counts = self._read_space_counts(character_id)
+        self._counts_cache[key] = (stat.st_mtime_ns, stat.st_size, counts)
+        return counts
+
     def _sync_registry_counts(self, character_id: str) -> dict:
         path = self.store_path(character_id)
+        # SPD-02: invoked after mutations of this store - drop the
+        # cached counts so the retrieve path recounts (the stat key
+        # would catch the change too; this covers same-stat rewrites).
+        self._counts_cache.pop(str(path), None)
         if not path.exists():
             return {}
         conn = sqlite3.connect(path)
@@ -723,7 +757,7 @@ class RagService:
                 info.setdefault(hit.chunk_id, hit)
             rank_maps[signal] = rmap
 
-        counts = self._read_space_counts(character_id)
+        counts = self._read_space_counts_cached(character_id)
         # Vector A: embed the query through the profile-resolved path.
         result_a, _reason = self._embed_vector_a(character_id, [query]) if query else (None, "empty_query")
         if result_a is None:
