@@ -197,3 +197,47 @@ known baseline, one variable at a time.)
 - No mxbai pull — Volmarr's decision, still open.
 - No change to the legacy weighted-fusion path (`memory/retrieval.py`)
   — the two fusion laws stay separate, as banked.
+
+## SPD-06 results — RRF depth ablation (2026-11-29, measurement-only bank)
+
+Sweep on the real 100k store (`rag06-scale`, both spaces' int8
+quantized indexes complete, oversample 4 — so the two-stage coarse
+k is 4x the signal depth: 200 / 100 / 60), bench query shape
+(120 distinct queries, 5 warm-up, limit=8, fixed-vector Vector A),
+depth varied by monkeypatching `SIGNAL_LIMIT` in the sweep script
+only. Fused recall@8 is measured against the depth-50 fused result
+(set overlap of the ordered top-8 id lists, plus identical-list and
+top-1 counts). Retrieval is deterministic at fixed depth
+(self-check: depth 50 vs itself on 30 queries = 30/30 identical
+top-8, 0 top-1 changes), so every difference below is a depth
+effect, not noise.
+
+| depth | coarse k | mean overlap@8 | identical top-8 | top-1 changes | FTS med | Vec B med | Vec A med | e2e p50 | e2e p95 |
+|---|---|---|---|---|---|---|---|---|---|
+| 50 | 200 | 1.0000 (reference) | 120/120 | 0 | 138.5 ms | 116.0 ms | 183.8 ms | 229.3 ms | 238.5 ms |
+| 25 | 100 | 0.8667 (min 0.750) | 11/120 | 103 | 140.1 ms | 101.4 ms | 161.3 ms | 215.9 ms | 230.8 ms |
+| 15 | 60  | 0.8583 (min 0.750) | 10/120 | 110 | 137.9 ms | 96.0 ms | 150.6 ms | 202.8 ms | 214.1 ms |
+
+Loads during the sweep: loadavg 1.61 -> 2.26 (1-min), MemAvailable
+~32.6 GB throughout. Confirmation bench at the standing depth 50
+(`scripts/rag_speed_bench.py`, loadavg 1.88 at start): e2e p50
+227.1 / p95 236.7 ms (budget p95 < 250 ms MET); per-signal medians
+FTS 138.1, Vector B 115.9, Vector A 180.7 ms — in line with the
+sweep's depth-50 row.
+
+**Decision: `SIGNAL_LIMIT` STAYS 50 — no production code change.**
+Depth 25 buys real but modest latency (e2e p50 -13.4 ms, ~6%; the
+gain is in the vector signals only — FTS is flat, as its cost is
+not depth-bound at these limits), but it fails the roadmap's recall
+bar decisively: mean overlap@8 0.8667 against the required >= 0.99,
+and the fused top-1 changes on 103 of 120 queries. The mechanism is
+structural: at depth 50 the fused top-8 draws score contributions
+from signal ranks 26-50 (cross-signal corroboration deep in each
+list); truncating at 25 removes those contributions and reorders
+the head of the fused list, even though 6-8 of the top-8 chunk ids
+usually survive. Depth 15 is worse on recall (0.8583, 110 top-1
+changes) for a further ~13 ms, and is not adopted. Per the roadmap,
+this slice banks as a pure measurement — a successful outcome for
+an evidence slice. The rag03 `SIGNAL_LIMIT == 50` pin stands
+unchanged. Smoke battery (no code changed): test_rag_speed +
+test_rag03_fusion = 21 passed.
