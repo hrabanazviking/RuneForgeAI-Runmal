@@ -51,6 +51,7 @@ from runmal.db.migrations import (
     m0041_message_order_index,
     m0042_message_reasoning,
     m0043_default_chat_profile,
+    m0044_rag_stores,
 )
 
 MIGRATIONS: list[tuple[str, str, object]] = [
@@ -264,5 +265,10 @@ MIGRATIONS: list[tuple[str, str, object]] = [
         m0043_default_chat_profile.REVISION,
         m0043_default_chat_profile.DESCRIPTION,
         m0043_default_chat_profile,
+    ),
+    (
+        m0044_rag_stores.REVISION,
+        m0044_rag_stores.DESCRIPTION,
+        m0044_rag_stores,
     ),
 ]

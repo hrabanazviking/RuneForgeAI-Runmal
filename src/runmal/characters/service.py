@@ -556,6 +556,17 @@ async def delete_character(session: AsyncSession, user_id: str, character_id: st
     # so the deletion can be undone (restore_character).
     character.deleted_at = datetime.now(UTC)
     await session.commit()
+    # RAG-01: park (never delete) this character's RAG store, if one
+    # exists. Best-effort and file-existence gated so character
+    # deletion never fails because of the RAG store.
+    try:
+        from runmal.memory.rag_service import RagService
+
+        _rag = RagService()
+        if _rag.store_path(character_id).exists():
+            _rag.park_store(character_id)
+    except Exception:
+        pass
     return True
 
 
