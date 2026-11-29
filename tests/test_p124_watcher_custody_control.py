@@ -340,7 +340,7 @@ def test_message_delete_forgets_ingested_record(tmp_path, monkeypatch):
 
 
 def test_migration_head_stays_0041(tmp_path):
-    assert MIGRATIONS[-1][0] == "0043"
+    assert MIGRATIONS[-1][0] == "0044"  # RAG-01 heal: m0044 head
     db_path = tmp_path / "mig.db"
     migrate_to_head(db_path)
-    assert current_revision(db_path) == "0043"
+    assert current_revision(db_path) == "0044"  # RAG-01 heal: m0044 head

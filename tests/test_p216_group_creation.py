@@ -78,7 +78,7 @@ def make_client(tmp_path, monkeypatch):
     monkeypatch.setenv("RUNMAL_DATA_DIR", str(tmp_path))
     db_path = tmp_path / "test.db"
     applied = migrate_to_head(db_path)
-    assert applied[-1] == "0043"
+    assert applied[-1] == "0044"  # RAG-01 heal: m0044 head
     engine = create_db_engine(db_path)
     factory = create_session_factory(engine)
     client = TestClient(create_app(factory))
@@ -207,8 +207,8 @@ def test_13_route_census_unchanged(tmp_path, monkeypatch):
 
 def test_14_head_and_exact_control_census(tmp_path, monkeypatch):
     client = make_client(tmp_path, monkeypatch)
-    assert MIGRATIONS[-1][0] == "0043"
-    assert current_revision(client.db_path) == "0043"
+    assert MIGRATIONS[-1][0] == "0044"  # RAG-01 heal: m0044 head
+    assert current_revision(client.db_path) == "0044"  # RAG-01 heal: m0044 head
     assert [rev for rev, _desc, _mod in MIGRATIONS].count("0043") == 1  # W-12 banking heal: head is now 0043 (m0043_default_chat_profile)
     import runmal.db.migrations as migrations_pkg
     names = os.listdir(os.path.dirname(migrations_pkg.__file__))

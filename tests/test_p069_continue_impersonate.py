@@ -140,22 +140,23 @@ async def seed_chat(factory, user, turns):
 
 
 def test_migration_head_is_0039_from_p073_none_from_p069_no_0040(tmp_path):
-    assert MIGRATIONS[-1][0] == "0043"
+    assert MIGRATIONS[-1][0] == "0044"  # RAG-01 heal: m0044 head
     # W-12 banking heal: 0043 now exists exactly once and is W-12's
     # m0043_default_chat_profile -- still none from P-069.
     assert [rev for rev, _desc, _mod in MIGRATIONS].count("0043") == 1
-    assert MIGRATIONS[-1][2].__name__.endswith("m0043_default_chat_profile")
+    assert MIGRATIONS[-1][2].__name__.endswith("m0044_rag_stores")  # RAG-01 heal: m0044 head
     # P-075 banking heal: 0040 now exists exactly once and is P-075's
     # m0040_message_provenance -- still none from P-069.
     assert [rev for rev, _desc, _mod in MIGRATIONS].count("0040") == 1
     # P-077 banking heal: 0040 now stands at [-2] beneath P-077's 0041.
     # W-12 banking heal: the stack grew by 0042 (P-205) and 0043 (W-12),
-    # so 0040 stands at [-4] and 0041 at [-3].
-    assert MIGRATIONS[-4][2].__name__.endswith("m0040_message_provenance")
-    assert MIGRATIONS[-3][2].__name__.endswith("m0041_message_order_index")
+    # so 0040 stands at [-4] and 0041 at [-3]; RAG-01 heal: m0044 grew
+    # the stack by one more, so 0040 stands at [-5] and 0041 at [-4].
+    assert MIGRATIONS[-5][2].__name__.endswith("m0040_message_provenance")  # RAG-01 heal: m0044 head
+    assert MIGRATIONS[-4][2].__name__.endswith("m0041_message_order_index")  # RAG-01 heal: m0044 head
     db_path = tmp_path / "m.db"
     applied = migrate_to_head(db_path)
-    assert applied[-1] == "0043"
+    assert applied[-1] == "0044"  # RAG-01 heal: m0044 head
 
 
 # ---------------- pure: mode resolution ----------------

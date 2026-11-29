@@ -201,12 +201,12 @@ def test_migration_head_is_0037_provisional(tmp_path):
     # to merged truth at the merged positions.
     assert MIGRATIONS[-6][0] == "0037"
     assert "PROVISIONAL" in MIGRATIONS[-6][1]
-    assert MIGRATIONS[-1][0] == "0043"
+    assert MIGRATIONS[-1][0] == "0044"  # RAG-01 heal: m0044 head
     db_path = tmp_path / "m.db"
     applied = migrate_to_head(db_path)
     assert applied[-6] == "0037"  # P-205 banking heal: positions shifted by 0042
-    assert applied[-1] == "0043"
-    assert current_revision(db_path) == "0043"
+    assert applied[-1] == "0044"  # RAG-01 heal: m0044 head
+    assert current_revision(db_path) == "0044"  # RAG-01 heal: m0044 head
 
 
 # ---------------- A. create / list / get round-trip ----------------

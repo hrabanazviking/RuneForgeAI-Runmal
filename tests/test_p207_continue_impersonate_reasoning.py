@@ -353,11 +353,11 @@ def test_14_migration_head_stays_0042_no_m0043(tmp_path):
     # W-12 banking heal: the head advanced past this slice's era by
     # W-12's m0043_default_chat_profile (the owner's default chat
     # profile) -- exactly one 0043, and it is W-12's, none from here.
-    assert MIGRATIONS[-1][0] == "0043"
+    assert MIGRATIONS[-1][0] == "0044"  # RAG-01 heal: m0044 head
     applied = migrate_to_head(tmp_path / "m.db")
-    assert applied[-1] == "0043"
+    assert applied[-1] == "0044"  # RAG-01 heal: m0044 head
     assert [rev for rev, _desc, _mod in MIGRATIONS].count("0043") == 1
-    assert MIGRATIONS[-1][2].__name__.endswith("m0043_default_chat_profile")
+    assert MIGRATIONS[-1][2].__name__.endswith("m0044_rag_stores")  # RAG-01 heal: m0044 head
     import runmal.db.migrations as migrations_pkg
     names = os.listdir(os.path.dirname(migrations_pkg.__file__))
     assert [n for n in names if n.startswith("m0043")] == [

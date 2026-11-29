@@ -465,13 +465,13 @@ def test_no_invented_event_names():
 
 
 def test_migration_head_stays_0041():
-    assert MIGRATIONS[-1][0] == "0043"
+    assert MIGRATIONS[-1][0] == "0044"  # RAG-01 heal: m0044 head
 
 
 def test_current_revision_is_0041(tmp_path):
     db_path = tmp_path / "mig.db"
     migrate_to_head(db_path)
-    assert current_revision(db_path) == "0043"
+    assert current_revision(db_path) == "0044"  # RAG-01 heal: m0044 head
     assert "0042" not in MIGRATIONS
 
 

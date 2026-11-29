@@ -227,8 +227,8 @@ def test_override_unknown_key_refuses():
 def test_migration_head_is_0036_provisional(tmp_path):
     db_path = tmp_path / "m.db"
     migrate_to_head(db_path)
-    assert MIGRATIONS[-1][0] == "0043"  # head moved by P-065 (PROVISIONAL 0036)
-    assert current_revision(db_path) == "0043"
+    assert MIGRATIONS[-1][0] == "0044"  # RAG-01 heal: m0044 head
+    assert current_revision(db_path) == "0044"  # RAG-01 heal: m0044 head
     assert migrate_to_head(db_path) == []  # idempotent
 
 

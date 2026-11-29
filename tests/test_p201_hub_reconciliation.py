@@ -468,10 +468,10 @@ def test_a_router_declaration_order():
 
 
 def test_a_migration_head_stays_0041(tmp_path):
-    assert MIGRATIONS[-1][0] == "0043"
+    assert MIGRATIONS[-1][0] == "0044"  # RAG-01 heal: m0044 head
     db_path = tmp_path / "head.db"
     migrate_to_head(db_path)
-    assert current_revision(db_path) == "0043"
+    assert current_revision(db_path) == "0044"  # RAG-01 heal: m0044 head
     migrations_dir = REPO / "src" / "runmal" / "db" / "migrations"
     assert [p.name for p in migrations_dir.glob("m0042*")] == ["m0042_message_reasoning.py"]  # P-205 banking heal
 

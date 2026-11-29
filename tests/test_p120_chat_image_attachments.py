@@ -342,5 +342,5 @@ def test_chat_delete_purges_attachments(tmp_path, monkeypatch):
 
 def test_migration_head_stays_0041(tmp_path, monkeypatch):
     _client, _f, db_path = make_client(tmp_path, monkeypatch)
-    assert MIGRATIONS[-1][0] == "0043"
-    assert current_revision(db_path) == "0043"
+    assert MIGRATIONS[-1][0] == "0044"  # RAG-01 heal: m0044 head
+    assert current_revision(db_path) == "0044"  # RAG-01 heal: m0044 head

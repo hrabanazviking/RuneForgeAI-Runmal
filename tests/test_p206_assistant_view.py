@@ -48,7 +48,7 @@ def make_client(tmp_path, monkeypatch):
     monkeypatch.setenv("RUNMAL_DATA_DIR", str(tmp_path))
     db_path = tmp_path / "test.db"
     applied = migrate_to_head(db_path)
-    assert applied[-1] == "0043"
+    assert applied[-1] == "0044"  # RAG-01 heal: m0044 head
     engine = create_db_engine(db_path)
     factory = create_session_factory(engine)
     client = TestClient(create_app(factory))
@@ -178,8 +178,8 @@ async def test_07_full_document_reasoning_endpoint_unchanged(
 
 def test_17_migration_head_stays_0042(tmp_path, monkeypatch):
     client = make_client(tmp_path, monkeypatch)
-    assert MIGRATIONS[-1][0] == "0043"
-    assert current_revision(client.db_path) == "0043"
+    assert MIGRATIONS[-1][0] == "0044"  # RAG-01 heal: m0044 head
+    assert current_revision(client.db_path) == "0044"  # RAG-01 heal: m0044 head
 
 
 def test_18_route_census_equals_p205_census(tmp_path, monkeypatch):

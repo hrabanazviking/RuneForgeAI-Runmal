@@ -231,7 +231,7 @@ async def test_materialise_stores_placement_and_serialise_emits_it(tmp_path):
 
 
 def test_migration_head_unchanged():
-    assert MIGRATIONS[-1][0] == "0043"  # head moved by P-065 (PROVISIONAL 0036)
+    assert MIGRATIONS[-1][0] == "0044"  # RAG-01 heal: m0044 head
 
 
 # --------------------------------------------------------------------- API
