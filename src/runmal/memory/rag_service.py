@@ -68,7 +68,13 @@ from pathlib import Path
 
 from runmal.backends.embeddings import EmbeddingProvenance
 from runmal.memory.ingestion import chunk_text
-from runmal.memory.vectorstore import SqliteVecVectorStore, space_key
+from runmal.memory.vectorstore import (
+    READ_CACHE_SIZE,
+    READ_MMAP_SIZE,
+    SqliteVecVectorStore,
+    space_key,
+    tune_read_connection,
+)
 
 SCHEMA_VERSION = 1
 CHUNK_SIZE = 120
@@ -85,6 +91,18 @@ CHUNK_OVERLAP = 20
 RRF_K = 60
 SIGNAL_LIMIT = 50
 PINNED_RRF_BONUS = 1.0 / (RRF_K + 1)
+
+# SPD-01 read-path connection tuning (research §3): connections that
+# READ a per-character store file get mmap (READ_MMAP_SIZE = 1 << 31,
+# clamped by SQLite to its own maximum), a 256 MB page cache
+# (READ_CACHE_SIZE = -262144) and temp_store=MEMORY via
+# _tune_read_connection. The constants and the applicator live in
+# vectorstore (this module imports vectorstore, never the reverse) and
+# are imported above. Write paths and main-DB/registry connections keep
+# their existing settings exactly: no journal_mode, synchronous or any
+# other durability setting changes anywhere in this slice.
+def _tune_read_connection(conn: sqlite3.Connection) -> sqlite3.Connection:
+    return tune_read_connection(conn)
 
 SIGNAL_VECTOR_A = "vector_a"
 SIGNAL_VECTOR_B = "vector_b"
@@ -341,6 +359,7 @@ class RagService:
             raise FileNotFoundError(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             conn.executescript(_PER_CHARACTER_SCHEMA)
             # RAG-03 defensive migration: stores created by RAG-01/02 have a
@@ -369,6 +388,7 @@ class RagService:
         if not path.exists():
             return None
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             try:
                 row = conn.execute("SELECT value FROM rag_store_meta WHERE key='character_id'").fetchone()
@@ -398,6 +418,7 @@ class RagService:
         if not path.exists():
             return {}
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "vec_spaces" not in tables or "vec_ids" not in tables:
@@ -414,6 +435,7 @@ class RagService:
         if not path.exists():
             return {}
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             docs = conn.execute("SELECT COUNT(*) FROM rag_documents").fetchone()[0]
             chunks = conn.execute("SELECT COUNT(*) FROM rag_chunks").fetchone()[0]
@@ -605,6 +627,7 @@ class RagService:
             return []
         fts_query = " OR ".join(f'"{t}"' for t in tokens)
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("SELECT f.chunk_id AS chunk_id, f.document_id AS document_id, f.text AS text, f.character_id AS character_id, c.chunk_index AS chunk_index, COALESCE(d.title, '') AS title, bm25(rag_fts) AS score FROM rag_fts f LEFT JOIN rag_chunks c ON c.id = f.chunk_id LEFT JOIN rag_documents d ON d.id = f.document_id WHERE rag_fts MATCH ? ORDER BY score LIMIT ?", (fts_query, limit)).fetchall()
@@ -649,6 +672,7 @@ class RagService:
         if not raw_hits:
             return []
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             conn.row_factory = sqlite3.Row
             hits: list = []
@@ -740,6 +764,7 @@ class RagService:
             for chunk_id, rank in rmap.items():
                 scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (RRF_K + rank)
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             placeholders = ",".join("?" for _ in scores)
             pinned_by_chunk = {cid: bool(pinned) for cid, pinned in conn.execute(f"SELECT c.id, COALESCE(d.pinned, 0) FROM rag_chunks c LEFT JOIN rag_documents d ON d.id = c.document_id WHERE c.id IN ({placeholders})", tuple(scores))}
@@ -766,6 +791,7 @@ class RagService:
         if not path.exists():
             return []
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             conn.row_factory = sqlite3.Row
             return [dict(r) for r in conn.execute("SELECT * FROM rag_documents ORDER BY ingested_at, id")]
@@ -791,6 +817,7 @@ class RagService:
         if not path.exists():
             return None
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM rag_documents WHERE id=?", (document_id,)).fetchone()
@@ -804,6 +831,7 @@ class RagService:
         if not path.exists():
             return []
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             conn.row_factory = sqlite3.Row
             rows = conn.execute("SELECT * FROM rag_documents ORDER BY ingested_at, id").fetchall()
@@ -819,6 +847,7 @@ class RagService:
         if not path.exists():
             return {}
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "vec_spaces" not in tables or "vec_ids" not in tables:
@@ -996,6 +1025,7 @@ class RagService:
         if not path.exists():
             return None
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             conn.executescript(_JOBS_SCHEMA)
             row = conn.execute(f"SELECT {self._JOB_COLS} FROM rag_reembedding_jobs WHERE id=?", (job_id,)).fetchone()
@@ -1009,6 +1039,7 @@ class RagService:
         if not path.exists():
             return []
         conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
         try:
             conn.executescript(_JOBS_SCHEMA)
             rows = conn.execute(f"SELECT {self._JOB_COLS} FROM rag_reembedding_jobs ORDER BY created_at, id").fetchall()
@@ -1103,6 +1134,7 @@ class RagService:
         try:
             while True:
                 read = sqlite3.connect(path)
+                _tune_read_connection(read)
                 try:
                     rows = read.execute("SELECT id, text FROM rag_chunks WHERE id > ? ORDER BY id LIMIT ?", (job.cursor, batch_size)).fetchall()
                 finally:

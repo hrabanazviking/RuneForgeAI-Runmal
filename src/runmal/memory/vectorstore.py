@@ -32,6 +32,29 @@ from pathlib import Path
 
 from runmal.backends.embeddings import EmbeddingProvenance
 
+# SPD-01 read-path connection tuning (research §3) — the single
+# definition site: rag_service imports these names from here (rag_service
+# already imports this module; the reverse import would be a cycle).
+# READ_MMAP_SIZE asks SQLite to memory-map up to 2 GiB of a store file so
+# the OS page cache serves reads directly (SQLite clamps the value to its
+# own maximum). READ_CACHE_SIZE is the per-connection page cache in
+# negative-KiB units: 256 MB, up from the ~2 MB compiled default.
+READ_MMAP_SIZE = 1 << 31
+READ_CACHE_SIZE = -262144
+
+
+def tune_read_connection(conn: sqlite3.Connection) -> sqlite3.Connection:
+    """Apply the SPD-01 read-path PRAGMAs to ``conn`` and return it.
+
+    mmap_size / cache_size / temp_store=MEMORY (value 2) only: journal
+    mode, synchronous and every other durability or write setting are
+    deliberately untouched.
+    """
+    conn.execute(f"PRAGMA mmap_size = {READ_MMAP_SIZE}")
+    conn.execute(f"PRAGMA cache_size = {READ_CACHE_SIZE}")
+    conn.execute("PRAGMA temp_store = MEMORY")
+    return conn
+
 
 def space_key(provenance: EmbeddingProvenance) -> str:
     return "|".join(
@@ -106,6 +129,7 @@ class SqliteVecVectorStore(VectorStore):
         import sqlite_vec
 
         self._conn = sqlite3.connect(str(db_path))
+        tune_read_connection(self._conn)
         self._conn.enable_load_extension(True)
         sqlite_vec.load(self._conn)
         self._conn.enable_load_extension(False)
