@@ -40,6 +40,17 @@ webface DELETE route needs it. vector_a_status() names the ACTIVE Vector A
 provider in words for the RAG panel (W-06 EMBEDDING_NOTE discipline):
 resolved from the character owner's embedding activation + profile exactly
 as ingest resolves it, without embedding anything.
+RAG-06 (D6 endless mechanics): backfill_space() embeds every chunk of a
+character into a (possibly new) space under a rag_reembedding_jobs ledger
+row IN the character's own file - chunk-id cursor persisted per batch,
+resumable after a kill, replace semantics per chunk (idempotent).
+delete_document's tombstone is proven against every signal (FTS,
+Vector A KNN, Vector B KNN, fused rag_retrieve) by test_rag06_endless.
+vacuum_store() is the ONLY VACUUM road and is explicit maintenance -
+never called from ingest/retrieve/chat paths. No constant anywhere in
+the RAG path caps how many documents or chunks a store may hold: the
+only limits are retrieval knobs (SIGNAL_LIMIT per signal, the fused
+result limit) which bound one query's work, never the store's size.
 """
 
 from __future__ import annotations
@@ -238,6 +249,54 @@ CREATE VIRTUAL TABLE IF NOT EXISTS rag_fts USING fts5(
 );
 """
 
+_JOBS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS rag_reembedding_jobs (
+    id TEXT PRIMARY KEY,
+    space_key TEXT NOT NULL,
+    provider TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    dims INTEGER NOT NULL DEFAULT 0,
+    version TEXT NOT NULL DEFAULT '',
+    cursor TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    total_count INTEGER NOT NULL DEFAULT 0,
+    processed_count INTEGER NOT NULL DEFAULT 0
+);
+"""
+
+
+@dataclass(frozen=True)
+class RagBackfillJob:
+    """One row of the per-character rag_reembedding_jobs ledger (RAG-06).
+
+    Mirrors the S311 reembedding_jobs shape (id, space provenance,
+    status, timestamps) at per-character-file granularity, plus the
+    chunk-id cursor and total/processed counts D6 requires: the cursor
+    is the LAST chunk id durably embedded into the job's space, so a
+    killed run resumes strictly after it and never re-embeds (the
+    store's replace semantics make even an overlap harmless).
+    """
+
+    id: str
+    character_id: str
+    space_key: str
+    provider: str
+    model: str
+    dims: int
+    version: str
+    cursor: str
+    status: str
+    created_at: str
+    updated_at: str
+    total_count: int
+    processed_count: int
+
+    def to_dict(self) -> dict:
+        return {"id": self.id, "character_id": self.character_id, "space_key": self.space_key, "provider": self.provider, "model": self.model, "dims": self.dims, "version": self.version, "cursor": self.cursor, "status": self.status, "created_at": self.created_at, "updated_at": self.updated_at, "total_count": self.total_count, "processed_count": self.processed_count}
+
+
 _REGISTRY_SCHEMA = """
 CREATE TABLE IF NOT EXISTS rag_stores (
     character_id TEXT PRIMARY KEY,
@@ -291,6 +350,7 @@ class RagService:
             if doc_cols and "pinned" not in doc_cols:
                 conn.execute("ALTER TABLE rag_documents ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
                 conn.commit()
+            conn.executescript(_JOBS_SCHEMA)
             row = conn.execute("SELECT value FROM rag_store_meta WHERE key='character_id'").fetchone()
             if row is None:
                 conn.execute("INSERT INTO rag_store_meta(key, value) VALUES('character_id', ?)", (character_id,))
@@ -858,6 +918,195 @@ class RagService:
         space_counts = self._sync_registry_counts(character_id)
         return {"document_id": document_id, "character_id": character_id, "deleted": True, "chunk_ids": chunk_ids, "chunk_count": len(chunk_ids), "space_counts": space_counts}
 
+    # -- RAG-06: re-embedding ledger, resumable backfill, VACUUM ---
+    def _job_from_row(self, character_id: str, row) -> RagBackfillJob:
+        return RagBackfillJob(id=row[0], character_id=character_id, space_key=row[1], provider=row[2], model=row[3], dims=int(row[4]), version=row[5], cursor=row[6], status=row[7], created_at=row[8], updated_at=row[9], total_count=int(row[10]), processed_count=int(row[11]))
+
+    _JOB_COLS = "id, space_key, provider, model, dims, version, cursor, status, created_at, updated_at, total_count, processed_count"
+
+    def get_backfill_job(self, character_id: str, job_id: str):
+        _validate_character_id(character_id)
+        path = self.store_path(character_id)
+        if not path.exists():
+            return None
+        conn = sqlite3.connect(path)
+        try:
+            conn.executescript(_JOBS_SCHEMA)
+            row = conn.execute(f"SELECT {self._JOB_COLS} FROM rag_reembedding_jobs WHERE id=?", (job_id,)).fetchone()
+            return self._job_from_row(character_id, row) if row else None
+        finally:
+            conn.close()
+
+    def list_backfill_jobs(self, character_id: str) -> list:
+        _validate_character_id(character_id)
+        path = self.store_path(character_id)
+        if not path.exists():
+            return []
+        conn = sqlite3.connect(path)
+        try:
+            conn.executescript(_JOBS_SCHEMA)
+            rows = conn.execute(f"SELECT {self._JOB_COLS} FROM rag_reembedding_jobs ORDER BY created_at, id").fetchall()
+            return [self._job_from_row(character_id, r) for r in rows]
+        finally:
+            conn.close()
+
+    def backfill_status(self, character_id: str, provenance=None, space: str | None = None):
+        """Latest ledger job for one space (or for the character)."""
+        _validate_character_id(character_id)
+        key = space_key(provenance) if provenance is not None else space
+        jobs = self.list_backfill_jobs(character_id)
+        if key is not None:
+            jobs = [j for j in jobs if j.space_key == key]
+        return jobs[-1] if jobs else None
+
+    def _embed_for_backfill(self, character_id: str, backend, texts: list):
+        """Embed one batch for backfill; returns an EmbeddingResult.
+
+        ``backend=None`` resolves Vector A exactly as ingest does and
+        raises RuntimeError when it is unavailable (a backfill into an
+        unnamed space cannot guess its embedder). A backend with
+        ``embed_sync`` (the in-tree local provider) is called directly;
+        any other backend's async ``embed`` runs via _run_coro.
+        """
+        if backend is None:
+            result, reason = self._embed_vector_a(character_id, texts)
+            if result is None:
+                raise RuntimeError(f"backfill backend unavailable: {reason}")
+            return result
+        embed_sync = getattr(backend, "embed_sync", None)
+        if callable(embed_sync):
+            return embed_sync(texts)
+        return _run_coro(lambda: backend.embed(texts))
+
+    def backfill_space(self, character_id: str, backend=None, provenance=None, *, batch_size: int = 64, max_batches: int | None = None) -> RagBackfillJob:
+        """Embed EVERY chunk of the character into one space (RAG-06/D6).
+
+        The space is created if absent. Chunks are processed in
+        chunk-id order, in batches; after each batch the ledger row
+        (rag_reembedding_jobs, in the character's own file) is updated
+        with cursor = last embedded chunk id and the processed count,
+        committed before the next batch starts - so a killed run
+        resumes strictly after the cursor with a fresh service
+        instance, and the store's replace-on-insert semantics make
+        the resume idempotent (no duplicate vectors, ever). While the
+        job is pending/running the space is PARTIAL: rag_retrieve
+        already tolerates partial spaces, and callers can tell the
+        state from the ledger (get_backfill_job / backfill_status).
+        On completion the job is marked complete and the registry
+        space_counts_json is rewritten from the true store counts.
+        Re-running a completed backfill whose space already holds
+        every chunk is a no-op returning the completed job.
+        ``max_batches`` bounds one call (the kill/resume seam).
+        """
+        _validate_character_id(character_id)
+        if batch_size < 1:
+            raise ValueError("batch_size must be >= 1")
+        if provenance is None and backend is not None:
+            provenance = getattr(backend, "provenance", None)
+        if provenance is None and backend is not None:
+            info = backend.model_info() if hasattr(backend, "model_info") else None
+            if info is not None and info.dims:
+                provenance = EmbeddingProvenance(provider=info.provider, model=info.model_id, dims=info.dims, version=info.version)
+        self.ensure_store(character_id)
+        path = self.store_path(character_id)
+        conn = sqlite3.connect(path)
+        try:
+            conn.executescript(_JOBS_SCHEMA)
+            total = conn.execute("SELECT COUNT(*) FROM rag_chunks").fetchone()[0]
+            job = None
+            if provenance is not None:
+                key = space_key(provenance)
+                row = conn.execute(f"SELECT {self._JOB_COLS} FROM rag_reembedding_jobs WHERE space_key=? AND status IN ('pending', 'running') ORDER BY created_at LIMIT 1", (key,)).fetchone()
+                if row:
+                    job = self._job_from_row(character_id, row)
+                else:
+                    done = conn.execute(f"SELECT {self._JOB_COLS} FROM rag_reembedding_jobs WHERE space_key=? AND status='complete' ORDER BY updated_at DESC LIMIT 1", (key,)).fetchone()
+                    if done is not None:
+                        done_job = self._job_from_row(character_id, done)
+                        if done_job.processed_count >= total and self._read_space_counts(character_id).get(key, 0) >= total:
+                            return done_job
+            if job is None:
+                now = _utcnow_iso()
+                job = RagBackfillJob(id=uuid.uuid4().hex, character_id=character_id, space_key=space_key(provenance) if provenance is not None else "", provider=provenance.provider if provenance is not None else "", model=provenance.model if provenance is not None else "", dims=provenance.dims if provenance is not None else 0, version=provenance.version if provenance is not None else "", cursor="", status="pending", created_at=now, updated_at=now, total_count=total, processed_count=0)
+                conn.execute("INSERT INTO rag_reembedding_jobs(id, space_key, provider, model, dims, version, cursor, status, created_at, updated_at, total_count, processed_count) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", (job.id, job.space_key, job.provider, job.model, job.dims, job.version, job.cursor, job.status, job.created_at, job.updated_at, job.total_count, job.processed_count))
+                conn.commit()
+        finally:
+            conn.close()
+        store = self._open_vector_store(character_id)
+        batches = 0
+        try:
+            while True:
+                read = sqlite3.connect(path)
+                try:
+                    rows = read.execute("SELECT id, text FROM rag_chunks WHERE id > ? ORDER BY id LIMIT ?", (job.cursor, batch_size)).fetchall()
+                finally:
+                    read.close()
+                if not rows:
+                    break
+                texts = [r[1] for r in rows]
+                result = self._embed_for_backfill(character_id, backend, texts)
+                if provenance is None:
+                    provenance = result.provenance
+                    upd = sqlite3.connect(path)
+                    try:
+                        upd.execute("UPDATE rag_reembedding_jobs SET space_key=?, provider=?, model=?, dims=?, version=? WHERE id=?", (space_key(provenance), provenance.provider, provenance.model, provenance.dims, provenance.version, job.id))
+                        upd.commit()
+                    finally:
+                        upd.close()
+                elif result.provenance.key() != provenance.key():
+                    raise ValueError(f"backfill backend provenance {space_key(result.provenance)} does not match the job space {space_key(provenance)}")
+                for (chunk_id, _text), vector in zip(rows, result.vectors, strict=True):
+                    store.insert(provenance, chunk_id, vector)
+                cursor = rows[-1][0]
+                processed = job.processed_count + len(rows)
+                now = _utcnow_iso()
+                upd = sqlite3.connect(path)
+                try:
+                    upd.execute("UPDATE rag_reembedding_jobs SET cursor=?, processed_count=?, status='running', updated_at=? WHERE id=?", (cursor, processed, now, job.id))
+                    upd.commit()
+                finally:
+                    upd.close()
+                job = RagBackfillJob(id=job.id, character_id=character_id, space_key=space_key(provenance), provider=provenance.provider, model=provenance.model, dims=provenance.dims, version=provenance.version, cursor=cursor, status="running", created_at=job.created_at, updated_at=now, total_count=job.total_count, processed_count=processed)
+                batches += 1
+                if max_batches is not None and batches >= max_batches:
+                    return job
+        finally:
+            store.close()
+        now = _utcnow_iso()
+        total_now = job.processed_count
+        upd = sqlite3.connect(path)
+        try:
+            upd.execute("UPDATE rag_reembedding_jobs SET status='complete', total_count=?, updated_at=? WHERE id=?", (total_now, now, job.id))
+            upd.commit()
+        finally:
+            upd.close()
+        self._sync_registry_counts(character_id)
+        return RagBackfillJob(id=job.id, character_id=character_id, space_key=job.space_key, provider=job.provider, model=job.model, dims=job.dims, version=job.version, cursor=job.cursor, status="complete", created_at=job.created_at, updated_at=now, total_count=total_now, processed_count=job.processed_count)
+
+    def vacuum_store(self, character_id: str) -> dict:
+        """Explicit maintenance VACUUM of the character's file (RAG-06/D6).
+
+        Maintenance ONLY: nothing in the ingest / retrieve / chat paths
+        calls this (grep-provable - the sole caller is an operator or a
+        test). The registry row survives and its counts are rewritten
+        true afterwards. Returns the post-VACUUM record.
+        """
+        _validate_character_id(character_id)
+        path = self.store_path(character_id)
+        if not path.exists():
+            raise FileNotFoundError(path)
+        owner = self._file_owner(character_id)
+        if owner is not None and owner != character_id:
+            raise ValueError(f"RAG store owner mismatch: file at {path} belongs to {owner!r}, not {character_id!r}")
+        conn = sqlite3.connect(path, isolation_level=None)
+        try:
+            conn.execute("VACUUM")
+        finally:
+            conn.close()
+        self._register_store(character_id)
+        spaces = self._sync_registry_counts(character_id)
+        return {"character_id": character_id, "vacuumed": True, "size_bytes": path.stat().st_size, "space_counts": spaces}
+
     def park_store(self, character_id: str) -> bool:
         _validate_character_id(character_id)
         path = self.store_path(character_id)
@@ -896,3 +1145,11 @@ def rag_retrieve(character_id: str, query: str, limit: int = 8, *, base_path=Non
 
 def park_store(character_id: str, *, base_path=None) -> bool:
     return RagService(base_path).park_store(character_id)
+
+
+def backfill_space(character_id: str, backend=None, provenance=None, *, base_path=None, **kwargs) -> RagBackfillJob:
+    return RagService(base_path, embedding_backend=backend).backfill_space(character_id, backend, provenance, **kwargs)
+
+
+def vacuum_store(character_id: str, *, base_path=None) -> dict:
+    return RagService(base_path).vacuum_store(character_id)
