@@ -46,7 +46,21 @@ row IN the character's own file - chunk-id cursor persisted per batch,
 resumable after a kill, replace semantics per chunk (idempotent).
 delete_document's tombstone is proven against every signal (FTS,
 Vector A KNN, Vector B KNN, fused rag_retrieve) by test_rag06_endless.
-vacuum_store() is the ONLY VACUUM road and is explicit maintenance -
+SPD-05 (two-stage vector retrieval): build_quantized_index() builds a
+derived quantized companion index per space inside the same character
+file (bit or int8 vec0 table + vec_quantized registry, float tables
+remain the source of truth, INV-019 holds - it is an index OF a space,
+not a new space). The build mirrors the backfill discipline (rowid
+cursor in the registry, committed per batch, idempotent, resumable);
+until a space's build is COMPLETE, search_vector serves that space on
+the exact path unchanged. When complete, search_vector runs stage 1
+quantized KNN at the registry oversample, then rescores the candidates
+exactly against the float vectors in one batched fetch + one numpy
+matvec, returning the same RagVectorHit shape and ordering semantics.
+Ingest/delete keep COMPLETE indexes in step inside the vector store's
+own insert/delete (a maintenance failure marks the index dirty and
+queries fall back to exact); delete_document's raw-SQL tombstone
+removes quantized rows in the same transaction. vacuum_store() is the ONLY VACUUM road and is explicit maintenance -
 never called from ingest/retrieve/chat paths. No constant anywhere in
 the RAG path caps how many documents or chunks a store may hold: the
 only limits are retrieval knobs (SIGNAL_LIMIT per signal, the fused
@@ -757,7 +771,11 @@ class RagService:
             vector = tuple(float(x) for x in query)
         store = self._open_vector_store(character_id)
         try:
-            raw_hits = store.search(provenance, vector, top_k=limit)
+            # SPD-05: two-stage when this space's quantized index is
+            # complete and in step; None means serve the exact path.
+            raw_hits = store.search_two_stage(provenance, vector, top_k=limit)
+            if raw_hits is None:
+                raw_hits = store.search(provenance, vector, top_k=limit)
         finally:
             store.close()
         if not raw_hits:
@@ -1044,6 +1062,16 @@ class RagService:
                                 rowids = [r[0] for r in conn.execute(f"SELECT rowid FROM vec_ids WHERE tbl=? AND doc_id IN ({placeholders})", (tbl, *chunk_ids))]
                                 for rowid in rowids:
                                     conn.execute(f"DELETE FROM {tbl} WHERE rowid=?", (rowid,))
+                                # SPD-05: the quantized companion of this
+                                # space loses the same rowids in the same
+                                # transaction, and its built_count is
+                                # recounted true before commit.
+                                if "vec_quantized" in tables:
+                                    for (qtbl,) in conn.execute("SELECT tbl FROM vec_quantized WHERE src_tbl=?", (tbl,)).fetchall():
+                                        if re.fullmatch(r"vecq_[0-9a-f]+", qtbl or ""):
+                                            for rowid in rowids:
+                                                conn.execute(f"DELETE FROM {qtbl} WHERE rowid=?", (rowid,))
+                                            conn.execute("UPDATE vec_quantized SET built_count = (SELECT COUNT(*) FROM " + qtbl + ") WHERE tbl=?", (qtbl,))
                             conn.execute(f"DELETE FROM vec_ids WHERE tbl=? AND doc_id IN ({placeholders})", (tbl, *chunk_ids))
                 conn.execute("DELETE FROM rag_fts WHERE document_id=?", (document_id,))
                 conn.execute("DELETE FROM rag_chunks WHERE document_id=?", (document_id,))
@@ -1288,6 +1316,79 @@ class RagService:
         self._sync_registry_counts(character_id)
         return RagBackfillJob(id=job.id, character_id=character_id, space_key=job.space_key, provider=job.provider, model=job.model, dims=job.dims, version=job.version, cursor=job.cursor, status="complete", created_at=job.created_at, updated_at=now, total_count=total_now, processed_count=job.processed_count)
 
+    # -- SPD-05: quantized companion index maintenance -------------
+
+    def quantized_index_status(self, character_id: str) -> dict:
+        """Per-space quantized-index registry rows for this character.
+
+        Plain read: {space_key: registry dict}; {} when the store or
+        the registry does not exist. Never builds anything.
+        """
+        _validate_character_id(character_id)
+        path = self.store_path(character_id)
+        if not path.exists():
+            return {}
+        conn = sqlite3.connect(path)
+        _tune_read_connection(conn)
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "vec_quantized" not in tables:
+                return {}
+            conn.row_factory = sqlite3.Row
+            return {r["space_key"]: dict(r) for r in conn.execute("SELECT * FROM vec_quantized")}
+        except sqlite3.Error:
+            return {}
+        finally:
+            conn.close()
+
+    def build_quantized_index(self, character_id: str, *, kind: str | None = None, oversample: int = 4, batch_size: int = 512, max_batches: int | None = None) -> dict:
+        """Build/resume the quantized companion index for EVERY space.
+
+        Maintenance ONLY, beside backfill_space/vacuum_store: nothing
+        in the ingest / retrieve / chat paths calls this. ``kind`` is
+        'bit' (default) or 'int8', applied to every space in the file
+        (per-space kinds are chosen by re-calling for one space via
+        the vector store when measurement demands it - see
+        build_quantized_index_for_space). The build is resumable by
+        the registry's rowid cursor and idempotent; a bounded call
+        (``max_batches``) returns with the status still 'building'
+        and the exact path keeps serving that space. Returns
+        {space_key: registry dict} read back from disk.
+        """
+        _validate_character_id(character_id)
+        if kind is not None and kind not in ("bit", "int8"):
+            raise ValueError(f"unknown quantization kind: {kind!r}")
+        self.ensure_store(character_id)
+        counts = self._read_space_counts(character_id)
+        store = self._open_vector_store(character_id)
+        try:
+            for key in counts:
+                prov = _parse_space_key(key)
+                # kind=None auto-picks per space: bit where sqlite-vec
+                # allows it (dims divisible by 8), else int8.
+                chosen = kind or ("bit" if prov.dims % 8 == 0 else "int8")
+                store.build_quantized(prov, kind=chosen, oversample=oversample, batch_size=batch_size, max_batches=max_batches)
+        finally:
+            store.close()
+        return self.quantized_index_status(character_id)
+
+    def build_quantized_index_for_space(self, character_id: str, provenance=None, *, space: str | None = None, kind: str = "bit", oversample: int = 4, batch_size: int = 512, max_batches: int | None = None) -> dict:
+        """One-space variant of build_quantized_index (per-space kind
+        and oversample are chosen by measurement - research §5: the
+        two spaces' distributions differ and may quantize differently).
+        Returns the space's registry dict."""
+        _validate_character_id(character_id)
+        if provenance is None and space is not None:
+            provenance = _parse_space_key(space)
+        if provenance is None:
+            raise ValueError("a space must be named (provenance= or space=)")
+        self.ensure_store(character_id)
+        store = self._open_vector_store(character_id)
+        try:
+            return store.build_quantized(provenance, kind=kind, oversample=oversample, batch_size=batch_size, max_batches=max_batches)
+        finally:
+            store.close()
+
     def vacuum_store(self, character_id: str) -> dict:
         """Explicit maintenance VACUUM of the character's file (RAG-06/D6).
 
@@ -1384,3 +1485,7 @@ def vacuum_store(character_id: str, *, base_path=None) -> dict:
 
 def optimize_store(character_id: str, *, base_path=None) -> dict:
     return RagService(base_path).optimize_store(character_id)
+
+
+def build_quantized_index(character_id: str, *, base_path=None, **kwargs) -> dict:
+    return RagService(base_path).build_quantized_index(character_id, **kwargs)

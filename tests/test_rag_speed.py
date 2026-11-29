@@ -298,3 +298,132 @@ def test_parallel_retrieve_deterministic_across_repeated_calls(tmp_path):
     for _ in range(5):
         assert svc.rag_retrieve("char-alpha", QUERY) == first
     assert svc._signal_pool is pool
+
+
+# ---------------------------------------------------------------------
+# SPD-05: two-stage quantized vector retrieval (derived per-space
+# quantized index, exact rescore).
+# ---------------------------------------------------------------------
+
+from runmal.memory.vectorstore import space_key as _sk
+
+
+def _two_stage(store, provenance, query, top_k=10):
+    return store.search_two_stage(provenance, query, top_k=top_k)
+
+
+def test_quantized_build_complete_and_query_matches_exact(tmp_path):
+    """SPD-05: after a complete bit build on a small store, the
+    two-stage path is ACTIVE (search_two_stage does not fall back)
+    and search_vector returns the exact path's hits: same chunk ids,
+    same order, same scores (rescore is exact)."""
+    svc = _service(tmp_path, backend=MarkerBackend())
+    svc.ingest("char-alpha", TEXT_CHAMP, source_kind="document", source_id="champ", title="Champ")
+    svc.ingest("char-alpha", TEXT_SECOND, source_kind="document", source_id="second", title="Second")
+    exact_a = svc.search_vector("char-alpha", QUERY, provenance=A_PROV, limit=10)
+    exact_b = svc.search_vector("char-alpha", QUERY, provenance=B_PROV, limit=10)
+    status = svc.build_quantized_index("char-alpha", oversample=4)
+    assert set(status) == {_sk(A_PROV), _sk(B_PROV)}
+    # Auto kind per space: bit needs dims % 8 == 0 (B: 256 yes; A: 2 no -> int8).
+    assert status[_sk(B_PROV)]["kind"] == "bit"
+    assert status[_sk(A_PROV)]["kind"] == "int8"
+    for row in status.values():
+        assert row["status"] == "complete"
+        assert row["built_count"] == 2
+    store = SqliteVecVectorStore(svc.store_path("char-alpha"))
+    try:
+        vec_a = MarkerBackend()._vector(QUERY)
+        ts_a = _two_stage(store, A_PROV, vec_a)
+        assert ts_a is not None  # two-stage actually served, no fallback
+        assert [d for d, _ in ts_a] == [d for d, _ in store.search(A_PROV, vec_a, top_k=10)]
+        ts_b = _two_stage(store, B_PROV, LocalEmbeddingBackend().embed_sync([QUERY]).vectors[0])
+        assert ts_b is not None
+    finally:
+        store.close()
+    after_a = svc.search_vector("char-alpha", QUERY, provenance=A_PROV, limit=10)
+    after_b = svc.search_vector("char-alpha", QUERY, provenance=B_PROV, limit=10)
+    assert [h.chunk_id for h in after_a] == [h.chunk_id for h in exact_a]
+    assert [h.chunk_id for h in after_b] == [h.chunk_id for h in exact_b]
+    for new, old in zip(after_a, exact_a):
+        assert new.score == pytest.approx(old.score, abs=1e-5)
+    # Rebuild is a no-op returning the completed registry rows.
+    again = svc.build_quantized_index("char-alpha", oversample=4)
+    assert all(r["status"] == "complete" for r in again.values())
+
+
+def test_quantized_incomplete_build_falls_back_to_exact(tmp_path):
+    """SPD-05: a bounded build leaves the registry 'building'; queries
+    serve the exact path unchanged (two-stage declines), and resuming
+    the build completes it."""
+    svc = _service(tmp_path, backend=MarkerBackend())
+    svc.ingest("char-alpha", TEXT_CHAMP, source_kind="document", source_id="champ", title="Champ")
+    svc.ingest("char-alpha", TEXT_SECOND, source_kind="document", source_id="second", title="Second")
+    exact_b = svc.search_vector("char-alpha", QUERY, provenance=B_PROV, limit=10)
+    status = svc.build_quantized_index("char-alpha", batch_size=1, max_batches=1)
+    assert status and all(r["status"] == "building" for r in status.values())
+    store = SqliteVecVectorStore(svc.store_path("char-alpha"))
+    try:
+        assert _two_stage(store, B_PROV, LocalEmbeddingBackend().embed_sync([QUERY]).vectors[0]) is None
+    finally:
+        store.close()
+    during = svc.search_vector("char-alpha", QUERY, provenance=B_PROV, limit=10)
+    assert [h.chunk_id for h in during] == [h.chunk_id for h in exact_b]
+    done = svc.build_quantized_index("char-alpha")
+    assert all(r["status"] == "complete" for r in done.values())
+
+
+def test_quantized_ingest_and_delete_stay_in_step(tmp_path):
+    """SPD-05 maintenance: ingest AFTER a complete build inserts the
+    quantized row in step (new chunk findable via the two-stage path,
+    which stays active); delete_document removes it in step too."""
+    svc = _service(tmp_path, backend=MarkerBackend())
+    svc.ingest("char-alpha", TEXT_CHAMP, source_kind="document", source_id="champ", title="Champ")
+    svc.build_quantized_index("char-alpha", oversample=4)
+    doc2 = svc.ingest("char-alpha", TEXT_SECOND, source_kind="document", source_id="second", title="Second")
+    store = SqliteVecVectorStore(svc.store_path("char-alpha"))
+    try:
+        ts_b = _two_stage(store, B_PROV, LocalEmbeddingBackend().embed_sync([QUERY]).vectors[0])
+        assert ts_b is not None  # still in step, still serving two-stage
+        assert doc2.chunk_ids[0] in [d for d, _ in ts_b]
+        ts_a = _two_stage(store, A_PROV, MarkerBackend()._vector(QUERY))
+        assert ts_a is not None
+        assert doc2.chunk_ids[0] in [d for d, _ in ts_a]
+    finally:
+        store.close()
+    status = svc.quantized_index_status("char-alpha")
+    assert all(r["built_count"] == 2 for r in status.values())
+    svc.delete_document("char-alpha", doc2.document_id)
+    store = SqliteVecVectorStore(svc.store_path("char-alpha"))
+    try:
+        ts_b = _two_stage(store, B_PROV, LocalEmbeddingBackend().embed_sync([QUERY]).vectors[0])
+        assert ts_b is not None
+        assert doc2.chunk_ids[0] not in [d for d, _ in ts_b]
+    finally:
+        store.close()
+    status = svc.quantized_index_status("char-alpha")
+    assert all(r["built_count"] == 1 for r in status.values())
+
+
+def test_quantized_int8_build_and_dirty_fallback(tmp_path):
+    """SPD-05: int8 kind builds and serves; a registry marked dirty
+    (maintenance failure seam) makes queries fall back to exact."""
+    svc = _service(tmp_path, backend=MarkerBackend())
+    svc.ingest("char-alpha", TEXT_CHAMP, source_kind="document", source_id="champ", title="Champ")
+    svc.ingest("char-alpha", TEXT_SECOND, source_kind="document", source_id="second", title="Second")
+    status = svc.build_quantized_index("char-alpha", kind="int8", oversample=2)
+    assert all(r["kind"] == "int8" and r["status"] == "complete" for r in status.values())
+    hits = svc.search_vector("char-alpha", QUERY, provenance=B_PROV, limit=10)
+    assert hits  # served (two-stage int8)
+    conn = sqlite3.connect(svc.store_path("char-alpha"))
+    try:
+        conn.execute("UPDATE vec_quantized SET status='dirty'")
+        conn.commit()
+    finally:
+        conn.close()
+    store = SqliteVecVectorStore(svc.store_path("char-alpha"))
+    try:
+        assert _two_stage(store, B_PROV, LocalEmbeddingBackend().embed_sync([QUERY]).vectors[0]) is None
+    finally:
+        store.close()
+    hits_after = svc.search_vector("char-alpha", QUERY, provenance=B_PROV, limit=10)
+    assert [h.chunk_id for h in hits_after] == [h.chunk_id for h in hits]
