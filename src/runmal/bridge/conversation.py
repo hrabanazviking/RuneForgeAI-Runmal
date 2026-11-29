@@ -192,6 +192,7 @@ async def compose_messages(
 
         user_name = get_user_name()
     messages: list[ChatMessage] = []
+    character = None
     if chat.character_id:
         character = await get_character(session, user_id, chat.character_id)
         if character is not None:
@@ -199,6 +200,24 @@ async def compose_messages(
             if system_prompt:
                 messages.append(ChatMessage(role="system", content=system_prompt))
     history = await chats.get_history(session, user_id, chat.id) or []
+    # RAG-05 composition seam: the speaking character's retrieved
+    # memory joins here -- the ONE composition every composed road
+    # inherits (the /generate composed mode and the bridge stream
+    # both call this function; continue/impersonate and the group
+    # rooms call the same producer). Query = the latest user
+    # message; the slot sits after the persona, before history
+    # (its baseline position). No character / no store / no hits
+    # / a retrieval failure all leave the composition unchanged.
+    latest_user = next(
+        (m.content for m in reversed(history) if m.role == "user"), "")
+    if character is not None and latest_user:
+        from runmal.memory import rag_compose
+
+        comp = await rag_compose.composition_for_chat(
+            session, user_id, chat, latest_user, character=character)
+        if comp.slot is not None:
+            messages.append(
+                ChatMessage(role="system", content=comp.slot.content))
     messages.extend(ChatMessage(role=m.role, content=m.content) for m in history)
     return messages
 

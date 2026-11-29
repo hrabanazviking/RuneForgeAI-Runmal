@@ -653,6 +653,21 @@ async def next_turn(
         lore_enabled=override.get("lore_enabled", True),
     )
     prompt_messages = build_prompt_messages(picked, roster, deepening, history, lore_texts)
+    # RAG-05: the slot is rebuilt per turn for THIS turn's speaking
+    # character only -- retrieval runs against the picked speaker's
+    # own store file (the same producer as the single-chat roads),
+    # so a group turn can never carry another member's memory.
+    if last_user_text:
+        from runmal.memory import rag_compose
+
+        _rag_comp = rag_compose.build_retrieved_slot(
+            picked, result["speaker_name"] or picked, last_user_text,
+            service=rag_compose.service_for_session(session))
+        if _rag_comp.slot is not None:
+            _rag_msg = {"role": "system", "content": _rag_comp.slot.content}
+            prompt_messages = (
+                [prompt_messages[0], _rag_msg, *prompt_messages[1:]]
+                if prompt_messages else [_rag_msg])
     # FIX-STUB: resolve the room's mind — the room chat's pinned
     # backend profile, the same resolution every other chat road
     # uses. No pin -> resolve_backend returns the generation

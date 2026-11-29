@@ -384,6 +384,27 @@ def _combine_extend_reasoning(existing_view, new_record):
     return reasoning_mod.build_record(status="not_present")
 
 
+async def _augment_with_memory(session, user_id, chat, messages, hist):
+    """RAG-05: splice the speaking character's memory_retrieved text
+    into a continue/impersonate prompt, via the same producer the
+    bridge composed road uses. Query = the latest user message in
+    the stored history. No character / no store / no hits / a
+    retrieval failure leaves the prompt unchanged."""
+    if not getattr(chat, "character_id", None):
+        return messages
+    latest_user = next(
+        (m["content"] for m in reversed(hist) if m["role"] == "user"), "")
+    if not latest_user:
+        return messages
+    from runmal.memory import rag_compose
+
+    comp = await rag_compose.composition_for_chat(
+        session, user_id, chat, latest_user)
+    if comp.slot is None:
+        return messages
+    return rag_compose.insert_into_chat_messages(messages, comp.slot.content)
+
+
 def _run_session(mode: Mode, messages: list[ChatMessage], text: str) -> GenerationSession:
     """Walk a GenerationSession to CANDIDATE_READY over the
     composed prompt: the modes.py lifecycle both halves of the
@@ -423,6 +444,7 @@ async def continue_chat(
     hist = [{"role": m.role, "content": m.content} for m in history]
     system_prompt = await _chat_system_prompt(session, user_id, chat)
     messages, resolved = build_continue_messages(hist, system_prompt, mode, instruction)
+    messages = await _augment_with_memory(session, user_id, chat, messages, hist)
     backend = backend or await resolve_backend(session, user_id, chat)
     text, reasoning_record = await _generate_text(backend, messages)
     gen = _run_session(Mode.NORMAL, messages, text)
@@ -523,6 +545,7 @@ async def impersonate_draft(
     hist = [{"role": m.role, "content": m.content} for m in history]
     system_prompt = await _chat_system_prompt(session, user_id, chat)
     messages = build_impersonate_messages(hist, system_prompt, instruction)
+    messages = await _augment_with_memory(session, user_id, chat, messages, hist)
     backend = backend or await resolve_backend(session, user_id, chat)
     text, reasoning_record = await _generate_text(backend, messages)
     gen = _run_session(Mode.IMPERSONATE, messages, text)

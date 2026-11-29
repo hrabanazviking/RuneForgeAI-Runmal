@@ -555,6 +555,54 @@ async def inspect_prompt(
             "tokens_used": layered["tokens_used"],
         }
 
+    # RAG-05 composition seam: the speaking character's retrieved
+    # memory, produced exactly as the live composed roads produce
+    # it (same producer, same cap). The speaking character is the
+    # named character, else the chat's character. Query = the
+    # latest message in the scan window this call already holds.
+    # Cap drops and retrieval failures surface as discarded trace
+    # rows -- never silent (P-041/S204 discipline).
+    _rag_char = character
+    if _rag_char is None and chat_id is not None:
+        _rag_chat = await chat_service.get_chat(session, user_id, chat_id)
+        if _rag_chat is not None and _rag_chat.character_id:
+            _rag_char = await character_service.get_character(
+                session, user_id, _rag_chat.character_id)
+    if _rag_char is not None and messages:
+        from runmal.memory import rag_compose
+
+        _rag_comp = rag_compose.build_retrieved_slot(
+            _rag_char.id, _rag_char.name, messages[-1],
+            service=rag_compose.service_for_session(session))
+        if _rag_comp.slot is not None:
+            slots.append(_rag_comp.slot)
+        for _hit in _rag_comp.dropped:
+            extras.append(
+                TraceSlot(
+                    slot_id=(f"memory_retrieved/{_rag_char.id}"
+                             f"/dropped/{_hit.chunk_id}"),
+                    kind="memory_retrieved",
+                    role="system",
+                    status="discarded",
+                    tokens=estimate_tokens(_hit.text),
+                    reason=rag_compose.CAP_DROP_REASON,
+                    provenance=(f"rag_retrieve:{_rag_char.id}"
+                                f"|title:{_hit.title}"),
+                )
+            )
+        if _rag_comp.error is not None:
+            extras.append(
+                TraceSlot(
+                    slot_id=f"memory_retrieved/{_rag_char.id}",
+                    kind="memory_retrieved",
+                    role="system",
+                    status="discarded",
+                    tokens=0,
+                    reason=rag_compose.RETRIEVAL_FAILED_REASON,
+                    provenance=f"rag_retrieve:{_rag_char.id}",
+                )
+            )
+
     if messages:
         slots.append(
             make_slot(
