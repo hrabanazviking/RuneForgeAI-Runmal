@@ -659,15 +659,64 @@ class RagService:
         tokens = _TOKEN.findall(query or "")
         if not tokens or limit < 1:
             return []
-        fts_query = " OR ".join(f'"{t}"' for t in tokens)
         conn = sqlite3.connect(path)
         _tune_read_connection(conn)
         try:
             conn.row_factory = sqlite3.Row
-            rows = conn.execute("SELECT f.chunk_id AS chunk_id, f.document_id AS document_id, f.text AS text, f.character_id AS character_id, c.chunk_index AS chunk_index, COALESCE(d.title, '') AS title, bm25(rag_fts) AS score FROM rag_fts f LEFT JOIN rag_chunks c ON c.id = f.chunk_id LEFT JOIN rag_documents d ON d.id = f.document_id WHERE rag_fts MATCH ? ORDER BY score LIMIT ?", (fts_query, limit)).fetchall()
-            return [RagHit(chunk_id=r["chunk_id"], document_id=r["document_id"], chunk_index=r["chunk_index"] or 0, text=r["text"], character_id=r["character_id"], title=r["title"], score=float(r["score"])) for r in rows]
+            kept = tokens
+            # SPD-03 rarity filtering, SCALE-GATED: only on stores with
+            # >= 1000 chunks. Below the gate the query is exactly the
+            # bare-term OR of every token, as on large stores pre-filter.
+            n_chunks = conn.execute("SELECT COUNT(*) FROM rag_chunks").fetchone()[0]
+            if n_chunks >= 1000:
+                kept = self._fts_rarity_filter(conn, tokens, n_chunks)
+            fts_query = " OR ".join(kept)
+            rows = conn.execute("SELECT f.chunk_id AS chunk_id, f.document_id AS document_id, rank AS score FROM rag_fts f WHERE rag_fts MATCH ? ORDER BY rank LIMIT ?", (fts_query, limit)).fetchall()
+            if not rows:
+                return []
+            ids = [r["chunk_id"] for r in rows]
+            placeholders = ",".join("?" for _ in ids)
+            meta = {}
+            for m in conn.execute(f"SELECT c.id, c.document_id, c.chunk_index, c.text, c.character_id, COALESCE(d.title, '') AS title FROM rag_chunks c LEFT JOIN rag_documents d ON d.id = c.document_id WHERE c.id IN ({placeholders})", ids).fetchall():
+                meta[m["id"]] = m
+            hits = []
+            for r in rows:
+                m = meta.get(r["chunk_id"])
+                if m is None:
+                    continue
+                hits.append(RagHit(chunk_id=r["chunk_id"], document_id=r["document_id"], chunk_index=m["chunk_index"] or 0, text=m["text"], character_id=m["character_id"], title=m["title"], score=float(r["score"])))
+            return hits
         finally:
             conn.close()
+
+    @staticmethod
+    def _fts_rarity_filter(conn, tokens, n_chunks):
+        """Drop query terms whose fts5vocab document fraction > 0.5.
+
+        Always keeps at least the 2 rarest terms, so the filtered query
+        is never empty. Terms missing from the vocab count as doc=0
+        (rarest, always kept). _TOKEN preserves case while the FTS5
+        unicode61 tokenizer lowercases, so vocab lookups use lowercased
+        copies; the MATCH terms keep their exact original strings.
+        On any vocab error the unfiltered term list is returned.
+        """
+        terms = list(dict.fromkeys(tokens))
+        try:
+            conn.execute("CREATE VIRTUAL TABLE IF NOT EXISTS rag_fts_vocab USING fts5vocab('rag_fts', 'row')")
+            lowered = list(dict.fromkeys(t.lower() for t in terms))
+            placeholders = ",".join("?" for _ in lowered)
+            doc_by_lower = {r[0]: r[1] for r in conn.execute(f"SELECT term, doc FROM rag_fts_vocab WHERE term IN ({placeholders})", lowered).fetchall()}
+        except sqlite3.Error:
+            return tokens
+        doc_of = {t: doc_by_lower.get(t.lower(), 0) for t in terms}
+        threshold = 0.5 * n_chunks
+        kept = {t for t in terms if doc_of[t] <= threshold}
+        if len(kept) < 2:
+            for t in sorted(terms, key=lambda t: doc_of[t]):
+                if len(kept) >= 2:
+                    break
+                kept.add(t)
+        return [t for t in tokens if t in kept]
 
     def search_vector(self, character_id: str, query, *, provenance=None, space=None, limit: int = 10) -> list:
         """KNN over ONE provenance space in this character's file (thin; RRF is RAG-03)."""
@@ -1239,6 +1288,28 @@ class RagService:
         spaces = self._sync_registry_counts(character_id)
         return {"character_id": character_id, "vacuumed": True, "size_bytes": path.stat().st_size, "space_counts": spaces}
 
+    def optimize_store(self, character_id: str) -> dict:
+        """Explicit maintenance FTS optimize of the character's file (SPD-03).
+
+        Maintenance ONLY, beside vacuum_store: nothing in the ingest /
+        retrieve / chat paths calls this. Runs the FTS5 'optimize'
+        command, which merges the rag_fts b-tree segments. Returns the
+        post-optimize record in vacuum_store's style.
+        """
+        _validate_character_id(character_id)
+        path = self.store_path(character_id)
+        if not path.exists():
+            raise FileNotFoundError(path)
+        owner = self._file_owner(character_id)
+        if owner is not None and owner != character_id:
+            raise ValueError(f"RAG store owner mismatch: file at {path} belongs to {owner!r}, not {character_id!r}")
+        conn = sqlite3.connect(path, isolation_level=None)
+        try:
+            conn.execute("INSERT INTO rag_fts(rag_fts) VALUES('optimize')")
+        finally:
+            conn.close()
+        return {"character_id": character_id, "optimized": True, "size_bytes": path.stat().st_size}
+
     def park_store(self, character_id: str) -> bool:
         _validate_character_id(character_id)
         path = self.store_path(character_id)
@@ -1285,3 +1356,7 @@ def backfill_space(character_id: str, backend=None, provenance=None, *, base_pat
 
 def vacuum_store(character_id: str, *, base_path=None) -> dict:
     return RagService(base_path).vacuum_store(character_id)
+
+
+def optimize_store(character_id: str, *, base_path=None) -> dict:
+    return RagService(base_path).optimize_store(character_id)

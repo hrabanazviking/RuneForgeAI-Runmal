@@ -116,3 +116,109 @@ def test_external_change_seen_via_stat_key_and_space_counts_reads_disk(tmp_path)
     # And svc1's retrieve path notices the change via the stat key.
     after = svc1.rag_retrieve("char-alpha", QUERY)
     assert SIGNAL_VECTOR_B in after.degraded
+
+
+# ---------------------------------------------------------------------
+# SPD-03: FTS reconstruction (ORDER BY rank, bare terms, scale-gated
+# rarity filter, post-LIMIT metadata, optimize_store).
+# ---------------------------------------------------------------------
+
+import sqlite3
+import uuid
+
+import pytest
+
+from runmal.memory.rag_service import RagService
+
+
+def test_small_store_fts_stuffed_decoy_ranks_first(tmp_path):
+    """(a) Small store (N<1000, no rarity filtering): the new search_fts
+    keeps the bm25 semantics - the term-stuffed decoy (the rag03
+    ftsking pattern) must rank first, ahead of the champ."""
+    svc = _service(tmp_path)
+    champ = svc.ingest("char-alpha", TEXT_CHAMP, source_kind="document", source_id="champ", title="Champ")
+    decoy = svc.ingest("char-alpha", "ember lantern tide ember lantern tide ember lantern tide decoy salve", source_kind="document", source_id="ftsking", title="Decoy")
+    hits = svc.search_fts("char-alpha", "ember lantern tide", limit=10)
+    ids = [h.chunk_id for h in hits]
+    assert ids[0] == decoy.chunk_ids[0]
+    assert ids[1] == champ.chunk_ids[0]
+    assert len(ids) == 2
+    # RagHit shape survives the post-LIMIT metadata rebuild.
+    top = hits[0]
+    assert top.document_id == decoy.document_id
+    assert top.title == "Decoy"
+    assert "decoy salve" in top.text
+    assert top.character_id == "char-alpha"
+
+
+def test_optimize_store_runs_and_search_still_works(tmp_path):
+    """(b) optimize_store runs the FTS 'optimize' command; search
+    results are unchanged by it; a missing store raises."""
+    svc = _service(tmp_path)
+    svc.ingest("char-alpha", TEXT_CHAMP, source_kind="document", source_id="champ", title="Champ")
+    before = [h.chunk_id for h in svc.search_fts("char-alpha", "ember lantern", limit=10)]
+    assert before
+    result = svc.optimize_store("char-alpha")
+    assert result["optimized"] is True
+    assert result["size_bytes"] > 0
+    assert result["character_id"] == "char-alpha"
+    after = [h.chunk_id for h in svc.search_fts("char-alpha", "ember lantern", limit=10)]
+    assert after == before
+    with pytest.raises(FileNotFoundError):
+        svc.optimize_store("char-missing")
+
+
+def _build_bulk_store(svc, character_id, n=1200):
+    """Bulk-SQL store (rag06 build_store pattern): 'commonword' and
+    'padding' in every chunk, 'midword' in the first 100, 'rareword'
+    only in chunk 777. Returns {index: chunk_id}."""
+    svc.ensure_store(character_id)
+    path = svc.store_path(character_id)
+    conn = sqlite3.connect(path)
+    now = "2026-11-29T00:00:00+00:00"
+    ids = {}
+    docs, chunks, fts = [], [], []
+    for i in range(n):
+        if i == 777:
+            text = "commonword padding rareword filler 777"
+        elif i < 100:
+            text = f"commonword padding midword filler {i}"
+        else:
+            text = f"commonword padding filler {i}"
+        doc_id = uuid.uuid4().hex
+        chunk_id = uuid.uuid4().hex
+        ids[i] = chunk_id
+        docs.append((doc_id, character_id, "document", f"bulk-{i}", f"Bulk {i}", now, "{}", 120, 20, 0))
+        chunks.append((chunk_id, doc_id, 0, text, character_id, now))
+        fts.append((text, chunk_id, doc_id, character_id))
+    try:
+        with conn:
+            conn.executemany("INSERT INTO rag_documents(id, character_id, source_kind, source_id, title, ingested_at, extractor_json, chunk_size, chunk_overlap, pinned) VALUES(?,?,?,?,?,?,?,?,?,?)", docs)
+            conn.executemany("INSERT INTO rag_chunks(id, document_id, chunk_index, text, character_id, created_at) VALUES(?,?,?,?,?,?)", chunks)
+            conn.executemany("INSERT INTO rag_fts(text, chunk_id, document_id, character_id) VALUES(?,?,?,?)", fts)
+    finally:
+        conn.close()
+    return ids
+
+
+def test_rarity_filter_drops_common_terms_and_keeps_rare(tmp_path):
+    """(c) At N>=1000 the >50% terms are dropped (keeping >= the 2
+    rarest); the rare chunk wins; an all-common query still returns."""
+    svc = _service(tmp_path)
+    ids = _build_bulk_store(svc, "char-bulk")
+    conn = sqlite3.connect(svc.store_path("char-bulk"))
+    try:
+        kept = RagService._fts_rarity_filter(conn, ["commonword", "midword", "rareword"], 1200)
+        assert kept == ["midword", "rareword"]  # commonword (1200/1200) dropped
+        kept_common_only = RagService._fts_rarity_filter(conn, ["commonword", "padding"], 1200)
+        assert kept_common_only == ["commonword", "padding"]  # top-up: never empties
+        kept_two = RagService._fts_rarity_filter(conn, ["commonword", "rareword"], 1200)
+        assert kept_two == ["commonword", "rareword"]  # top-up to the 2 rarest
+    finally:
+        conn.close()
+    hits = svc.search_fts("char-bulk", "commonword rareword", limit=10)
+    assert hits[0].chunk_id == ids[777]
+    hits3 = svc.search_fts("char-bulk", "commonword midword rareword", limit=10)
+    assert hits3[0].chunk_id == ids[777]
+    hits_common = svc.search_fts("char-bulk", "commonword padding", limit=10)
+    assert len(hits_common) > 0
