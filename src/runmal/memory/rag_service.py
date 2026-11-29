@@ -62,6 +62,7 @@ import re
 import sqlite3
 import threading
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -349,6 +350,13 @@ class RagService:
         # Plain dict, no locks: worst case under a race is one
         # duplicate recount.
         self._counts_cache: dict = {}
+        # SPD-04: persistent per-service pool for parallel signal
+        # execution in rag_retrieve (max_workers=3, one per signal).
+        # Threads are created lazily by the executor on first submit,
+        # so constructing a service stays cheap. Futures are per-call
+        # state; the pool itself holds no mutable per-query state, so
+        # concurrent rag_retrieve calls on one instance stay correct.
+        self._signal_pool = ThreadPoolExecutor(max_workers=3, thread_name_prefix="rag-signal")
 
     def rag_dir(self) -> Path:
         return self.base_path / "rag"
@@ -807,6 +815,23 @@ class RagService:
             rank_maps[signal] = rmap
 
         counts = self._read_space_counts_cached(character_id)
+        # SPD-04: the three signal searches run CONCURRENTLY on the
+        # persistent per-service pool. The degradation gates below are
+        # evaluated on the calling thread first, in the original order,
+        # with the original conditions; only eligible signals are
+        # submitted. Each signal function opens its own SQLite
+        # connections inside its call (search_fts / search_vector /
+        # SqliteVecVectorStore are constructed per call), so no
+        # connection is ever shared across threads. Vector A's query
+        # embedding (_embed_vector_a, via _run_coro) stays on the
+        # calling thread exactly as before; the Vector A *search* takes
+        # the precomputed vector, so no _run_coro runs on a worker.
+        # Results are collected and _record-ed in SIGNAL_ORDER
+        # (A, B, FTS) regardless of completion order, so rank_maps,
+        # the info setdefault winner, RRF summation order and every
+        # degraded outcome are byte-identical to the sequential path;
+        # a signal exception degrades that signal exactly as before.
+        jobs: dict = {}
         # Vector A: embed the query through the profile-resolved path.
         result_a, _reason = self._embed_vector_a(character_id, [query]) if query else (None, "empty_query")
         if result_a is None:
@@ -816,10 +841,7 @@ class RagService:
             if counts.get(space_key(prov_a), 0) < 1:
                 degraded.add(SIGNAL_VECTOR_A)
             else:
-                try:
-                    _record(SIGNAL_VECTOR_A, self.search_vector(character_id, result_a.vectors[0], provenance=prov_a, limit=SIGNAL_LIMIT))
-                except Exception:
-                    degraded.add(SIGNAL_VECTOR_A)
+                jobs[SIGNAL_VECTOR_A] = self._signal_pool.submit(self.search_vector, character_id, result_a.vectors[0], provenance=prov_a, limit=SIGNAL_LIMIT)
         # Vector B: in-tree local provider, always embeddable; degraded only
         # when its space holds no vectors in this file (or KNN itself fails).
         from runmal.lorebooks.vector_match import LocalEmbeddingBackend
@@ -828,18 +850,20 @@ class RagService:
         if counts.get(space_key(prov_b), 0) < 1:
             degraded.add(SIGNAL_VECTOR_B)
         else:
-            try:
-                _record(SIGNAL_VECTOR_B, self.search_vector(character_id, query, provenance=prov_b, limit=SIGNAL_LIMIT))
-            except Exception:
-                degraded.add(SIGNAL_VECTOR_B)
+            jobs[SIGNAL_VECTOR_B] = self._signal_pool.submit(self.search_vector, character_id, query, provenance=prov_b, limit=SIGNAL_LIMIT)
         # FTS5 bm25 over rag_fts.
         if not _TOKEN.findall(query or ""):
             degraded.add(SIGNAL_FTS)
         else:
+            jobs[SIGNAL_FTS] = self._signal_pool.submit(self.search_fts, character_id, query, limit=SIGNAL_LIMIT)
+        for signal in SIGNAL_ORDER:
+            future = jobs.get(signal)
+            if future is None:
+                continue
             try:
-                _record(SIGNAL_FTS, self.search_fts(character_id, query, limit=SIGNAL_LIMIT))
+                _record(signal, future.result())
             except Exception:
-                degraded.add(SIGNAL_FTS)
+                degraded.add(signal)
         if not rank_maps:
             return RagRetrieveResult(character_id=character_id, query=query, hits=(), degraded=tuple(s for s in SIGNAL_ORDER if s in degraded))
         scores: dict = {}

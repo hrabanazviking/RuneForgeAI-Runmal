@@ -222,3 +222,79 @@ def test_rarity_filter_drops_common_terms_and_keeps_rare(tmp_path):
     assert hits3[0].chunk_id == ids[777]
     hits_common = svc.search_fts("char-bulk", "commonword padding", limit=10)
     assert len(hits_common) > 0
+
+
+# --- SPD-04: parallel signal execution in rag_retrieve -----------------
+
+def _manual_fusion(svc, character_id, query, limit=8):
+    """Sequential reference fusion, mirroring rag_retrieve's contract:
+    per-signal top-SIGNAL_LIMIT lists, RRF k=60, recorded in
+    SIGNAL_ORDER so the info winner matches, degraded gates identical
+    in effect for this fully-indexed small store."""
+    from runmal.memory.rag_service import (
+        RRF_K,
+        SIGNAL_FTS,
+        SIGNAL_LIMIT,
+        SIGNAL_ORDER,
+        SIGNAL_VECTOR_A,
+        SIGNAL_VECTOR_B,
+    )
+
+    rank_maps = {}
+    info = {}
+
+    def record(signal, hits):
+        rmap = {}
+        for index, hit in enumerate(hits):
+            rmap[hit.chunk_id] = index + 1
+            info.setdefault(hit.chunk_id, hit)
+        rank_maps[signal] = rmap
+
+    result_a, _ = svc._embed_vector_a(character_id, [query])
+    assert result_a is not None
+    record(SIGNAL_VECTOR_A, svc.search_vector(character_id, result_a.vectors[0], provenance=result_a.provenance, limit=SIGNAL_LIMIT))
+    record(SIGNAL_VECTOR_B, svc.search_vector(character_id, query, provenance=B_PROV, limit=SIGNAL_LIMIT))
+    record(SIGNAL_FTS, svc.search_fts(character_id, query, limit=SIGNAL_LIMIT))
+    scores = {}
+    for rmap in rank_maps.values():
+        for chunk_id, rank in rmap.items():
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (RRF_K + rank)
+    ordered = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
+    # No pinned docs in this fixture, so the bonus term is zero for all.
+    return [chunk_id for chunk_id, _score in ordered[:limit]], info, rank_maps, scores
+
+
+def test_parallel_retrieve_matches_sequential_fusion(tmp_path):
+    """SPD-04: rag_retrieve (signals on the persistent pool) returns
+    exactly the manually fused sequential expectation: same chunk ids
+    in the same order, same scores, ranks, paths and degraded tuple."""
+    from runmal.memory.rag_service import RRF_K, SIGNAL_ORDER
+
+    svc = _service(tmp_path, backend=MarkerBackend())
+    svc.ingest("char-alpha", TEXT_CHAMP, source_kind="document", source_id="champ", title="Champ")
+    svc.ingest("char-alpha", TEXT_SECOND, source_kind="document", source_id="second", title="Second")
+    for query in (QUERY, "ember lantern", "harbour keeper tea"):
+        expected_ids, info, rank_maps, scores = _manual_fusion(svc, "char-alpha", query)
+        result = svc.rag_retrieve("char-alpha", query)
+        assert result.degraded == ()
+        assert [h.chunk_id for h in result.hits] == expected_ids
+        for hit in result.hits:
+            assert hit.score == scores[hit.chunk_id]
+            assert hit.ranks == {signal: rank_maps.get(signal, {}).get(hit.chunk_id) for signal in SIGNAL_ORDER}
+            assert hit.paths == tuple(signal for signal in SIGNAL_ORDER if hit.ranks[signal] is not None)
+            src = info[hit.chunk_id]
+            assert (hit.document_id, hit.chunk_index, hit.text, hit.title) == (src.document_id, src.chunk_index, src.text, src.title)
+            _ = RRF_K  # fusion constant is exercised via scores above
+
+
+def test_parallel_retrieve_deterministic_across_repeated_calls(tmp_path):
+    """SPD-04: repeated parallel retrieves are byte-identical, and the
+    pool is the same persistent object across calls."""
+    svc = _service(tmp_path, backend=MarkerBackend())
+    svc.ingest("char-alpha", TEXT_CHAMP, source_kind="document", source_id="champ", title="Champ")
+    svc.ingest("char-alpha", TEXT_SECOND, source_kind="document", source_id="second", title="Second")
+    pool = svc._signal_pool
+    first = svc.rag_retrieve("char-alpha", QUERY)
+    for _ in range(5):
+        assert svc.rag_retrieve("char-alpha", QUERY) == first
+    assert svc._signal_pool is pool
