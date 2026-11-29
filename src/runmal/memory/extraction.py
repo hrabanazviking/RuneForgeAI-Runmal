@@ -84,6 +84,11 @@ class ExtractionJob:
     witnesses: tuple[str, ...] = ()
     scope: str = "user"
     character_id: str | None = None
+    # RAG-07 (D3 door 2): when set, persisted candidates ALSO ingest
+    # into the character's RAG file. Paths (not a service) so the job
+    # stays a plain data record; the worker builds the RagService.
+    rag_base_path: str | None = None
+    rag_main_db_path: str | None = None
 
 
 async def persist_candidates(
@@ -113,9 +118,10 @@ class ExtractionQueue:
         self._queue: asyncio.Queue = asyncio.Queue()
         self._task: asyncio.Task | None = None
         self.completed: list[list[str]] = []
+        self.rag_errors: list[str] = []
 
     def start(self) -> None:
-        if self._task is None:
+        if self._task is None or self._task.done():
             self._task = asyncio.create_task(self._run())
 
     def enqueue(self, job: ExtractionJob) -> None:
@@ -133,8 +139,43 @@ class ExtractionQueue:
                         session, job, candidates, self._extractor)
                     await session.commit()
                 self.completed.append(ids)
+                self._ingest_candidates_into_rag(job, candidates)
             finally:
                 self._queue.task_done()
+
+    def _ingest_candidates_into_rag(self, job: ExtractionJob,
+                                    candidates: list[Candidate]) -> None:
+        """RAG-07 (D3 door 2): each persisted character-scoped candidate
+        ALSO lands in that character's RAG file, provenance honest:
+        the document's extractor_json IS the extractor's own meta
+        (the FakeExtractor's version ``fake-rules-1`` included, never
+        disguised). Best-effort by design -- a RAG failure must never
+        kill the worker or lose the already-persisted memories; it is
+        recorded on ``self.rag_errors`` instead."""
+        if job.scope != "character" or not job.character_id or not candidates:
+            return
+        if job.rag_base_path is None and job.rag_main_db_path is None:
+            return
+        try:
+            from pathlib import Path
+
+            from runmal.memory.rag_service import RagService
+
+            svc = RagService(
+                Path(job.rag_base_path) if job.rag_base_path else None,
+                main_db_path=(Path(job.rag_main_db_path)
+                              if job.rag_main_db_path else None))
+            meta = dict(self._extractor.meta())
+            meta["kind"] = "chat_extraction"
+            for cand in candidates:
+                svc.ingest(
+                    job.character_id, cand.content,
+                    source_kind="chat_extraction",
+                    source_id=cand.source_message_id,
+                    title=cand.subject or "Chat extraction",
+                    extractor=meta)
+        except Exception as exc:  # noqa: BLE001 - recorded, never fatal
+            self.rag_errors.append(f"{type(exc).__name__}: {exc}")
 
     async def drain(self) -> None:
         await self._queue.join()

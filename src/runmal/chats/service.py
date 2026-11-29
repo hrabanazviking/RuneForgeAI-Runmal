@@ -923,6 +923,19 @@ async def append_message(
             "content_chars": len(message.content),
         },
     )
+    if role == "user":
+        # RAG-07 (D3 door 2): extraction wire. append_message is the
+        # canonical send road (HTTP router, bridge, continue/
+        # impersonate, scenarios, voice, quick replies all funnel
+        # here), so this one enqueue covers every composed flow.
+        # Fire-and-forget: enqueue_user_message never raises and the
+        # ExtractionQueue never blocks the reply path.
+        from runmal.memory import extraction_wire
+
+        extraction_wire.enqueue_user_message(
+            session, user_id=user_id, chat_id=chat_id,
+            character_id=chat.character_id, message_id=message.id,
+            content=message.content)
     return message
 
 
@@ -1059,12 +1072,18 @@ async def delete_message(
             from runmal.memory import service as memory_svc
 
             await memory_svc.delete_memory(session, user_id, memory.id)
+    was_pinned = bool(getattr(message, "pinned", False))
     await _record_event(session, chat_id, EVENT_MESSAGE_DELETED, message_id=message_id)
     await session.execute(delete(Message).where(Message.id == message_id))
     await session.flush()
     if was_materialised:
         _renumber(await _ordered_messages(session, chat_id))
     await session.commit()
+    if was_pinned:
+        # RAG-07 pin mirror: deleting a pinned message deletes its pin
+        # memory above, so its pin-sourced RAG document goes too.
+        chat = await _get_owned_chat(session, user_id, chat_id)
+        _rag_delete_pin(session, chat.character_id if chat else None, message_id)
     try:
         # P-120 custody: a deleted message's image attachments
         # (index rows + byte files) are purged with it.
@@ -1275,6 +1294,61 @@ async def copy_message_to_branch(
             "copied_count": 1, "mode": "copy"}
 
 
+# -- RAG-07: pin-to-memory RAG mirror (D3 pin upgrade) --------------
+
+def _rag_service_for_session(session: AsyncSession):
+    """The RagService over the SAME database this session serves.
+
+    Same derivation as the RAG router: store files live beside the
+    served DB file, so a scratch pair reads/writes its own stores.
+    Returns None when the session's database cannot be named.
+    """
+    try:
+        database = session.get_bind().url.database
+    except Exception:
+        database = None
+    if not database:
+        return None
+    from pathlib import Path
+
+    from runmal.memory.rag_service import RagService
+
+    db_path = Path(database)
+    return RagService(db_path.parent, main_db_path=db_path)
+
+
+def _rag_ingest_pin(session: AsyncSession, character_id: str | None,
+                    message_id: str, content: str) -> None:
+    """Ingest pinned content into the character's RAG (pinned boost).
+
+    Best-effort mirror: a RAG failure never fails the pin itself.
+    """
+    if not character_id:
+        return
+    try:
+        svc = _rag_service_for_session(session)
+        if svc is not None:
+            svc.ingest(
+                character_id, content, source_kind="pin",
+                source_id=message_id, title="Pinned message", pinned=True,
+                extractor={"source": "p068_pin", "message_id": message_id})
+    except Exception:  # noqa: BLE001 - mirror only; the pin already landed
+        pass
+
+
+def _rag_delete_pin(session: AsyncSession, character_id: str | None,
+                    message_id: str) -> None:
+    """Withdraw the pin-sourced RAG document (the pin is its provenance)."""
+    if not character_id:
+        return
+    try:
+        svc = _rag_service_for_session(session)
+        if svc is not None:
+            svc.delete_document_by_source(character_id, "pin", message_id)
+    except Exception:  # noqa: BLE001 - mirror only
+        pass
+
+
 async def pin_message_to_memory(
     session: AsyncSession, user_id: str, chat_id: str, message_id: str
 ) -> Memory | None:
@@ -1298,6 +1372,9 @@ async def pin_message_to_memory(
             await _journal(session, user_id, chat_id, "message.pin", {"message_id": message_id})
             message.pinned = True
             await session.commit()
+        chat = await _get_owned_chat(session, user_id, chat_id)
+        _rag_ingest_pin(session, chat.character_id if chat else None,
+                        message_id, message.content)
         return existing
     await _journal(session, user_id, chat_id, "message.pin", {"message_id": message_id})
     from runmal.memory import service as memory_svc
@@ -1324,6 +1401,9 @@ async def pin_message_to_memory(
         message_id=message_id, data={"memory_id": memory.id},
     )
     await session.commit()
+    chat = await _get_owned_chat(session, user_id, chat_id)
+    _rag_ingest_pin(session, chat.character_id if chat else None,
+                    message_id, message.content)
     return memory
 
 
@@ -1352,6 +1432,8 @@ async def unpin_message_from_memory(
         session, chat_id, EVENT_MESSAGE_UNPINNED, message_id=message_id,
     )
     await session.commit()
+    chat = await _get_owned_chat(session, user_id, chat_id)
+    _rag_delete_pin(session, chat.character_id if chat else None, message_id)
     return True
 
 

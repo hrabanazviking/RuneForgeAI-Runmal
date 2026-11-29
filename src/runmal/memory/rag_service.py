@@ -918,6 +918,72 @@ class RagService:
         space_counts = self._sync_registry_counts(character_id)
         return {"document_id": document_id, "character_id": character_id, "deleted": True, "chunk_ids": chunk_ids, "chunk_count": len(chunk_ids), "space_counts": space_counts}
 
+    # -- RAG-07: source-addressed delete + legacy migrator (D7) ---
+
+    def find_document_by_source(self, character_id: str, source_kind: str,
+                                source_id: str):
+        """The document record for one (source_kind, source_id), or None."""
+        for record in self.list_document_records(character_id):
+            if (record.get("source_kind") == source_kind
+                    and record.get("source_id") == source_id):
+                return record
+        return None
+
+    def delete_document_by_source(self, character_id: str, source_kind: str,
+                                  source_id: str):
+        """Delete the document a provenance source owns (RAG-07 pin mirror).
+
+        The pin is its document's provenance: unpinning (or deleting
+        the pin memory) withdraws exactly the pin-sourced document,
+        through the same one-transaction tombstone as delete_document.
+        Returns the deletion record, or None when no such document.
+        """
+        record = self.find_document_by_source(character_id, source_kind, source_id)
+        if record is None:
+            return None
+        return self.delete_document(character_id, record["id"])
+
+    def migrate_legacy_character_memories(self) -> dict:
+        """D7 legacy migrator: copy character-scoped memories into RAG.
+
+        Every main-DB memory with ``scope="character"`` is copied into
+        its character's RAG file as a document
+        (``source_kind="legacy_memory"``, ``source_id`` = the memory
+        id, title from the memory's subject or the stated fallback
+        ``"Legacy memory"``). Originals are untouched -- copy, never
+        move. User/global/chat/witness rows are NOT migrated: the RAG
+        is character-private by definition. Idempotent: ingest's
+        replace-on-reingest by (source_kind, source_id) makes a
+        re-run land the same documents with the same counts.
+        """
+        result = {"migrated": 0, "characters": 0, "skipped": 0}
+        if not self.main_db_path.exists():
+            return result
+        conn = sqlite3.connect(self.main_db_path)
+        try:
+            try:
+                rows = conn.execute(
+                    "SELECT id, character_id, content, subject FROM memories "
+                    "WHERE scope='character' ORDER BY created_at, id").fetchall()
+            except sqlite3.Error:
+                return result
+        finally:
+            conn.close()
+        characters = set()
+        for memory_id, character_id, content, subject in rows:
+            if not character_id or not (content or "").strip():
+                result["skipped"] += 1
+                continue
+            self.ingest(
+                character_id, content,
+                source_kind="legacy_memory", source_id=memory_id,
+                title=(subject or "").strip() or "Legacy memory",
+                extractor={"kind": "legacy_memory", "memory_id": memory_id})
+            result["migrated"] += 1
+            characters.add(character_id)
+        result["characters"] = len(characters)
+        return result
+
     # -- RAG-06: re-embedding ledger, resumable backfill, VACUUM ---
     def _job_from_row(self, character_id: str, row) -> RagBackfillJob:
         return RagBackfillJob(id=row[0], character_id=character_id, space_key=row[1], provider=row[2], model=row[3], dims=int(row[4]), version=row[5], cursor=row[6], status=row[7], created_at=row[8], updated_at=row[9], total_count=int(row[10]), processed_count=int(row[11]))
