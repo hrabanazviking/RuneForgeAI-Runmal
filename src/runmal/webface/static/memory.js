@@ -53,3 +53,63 @@ async function showDetail(id) {
 $("m-go").addEventListener("click", () => load().catch((e) => { $("m-status").textContent = e.message; }));
 $("m-search").addEventListener("keydown", (ev) => { if (ev.key === "Enter") load().catch((e) => { $("m-status").textContent = e.message; }); });
 load().catch((e) => { $("m-status").textContent = e.message; });
+
+/* ---- RAG panel (RAG-04): the character's own RAG store.
+   Documents are written and deleted HERE, by explicit act;
+   the extracted memories above stay read-only. Deletes ask
+   first (the house confirm discipline). */
+const rag = { character: "" };
+function ragCharacter() { return $("rag-character").value || ""; }
+async function ragLoadCharacters() {
+  const chars = await api("/webface/characters");
+  const sel = $("rag-character"); sel.innerHTML = "";
+  (chars || []).forEach((c) => { const o = el("option", c.name || c.id); o.value = c.id; sel.appendChild(o); });
+  if (sel.options.length) { sel.selectedIndex = 0; await ragLoadDocs(); }
+  else { $("rag-doc-status").textContent = "No characters yet - make one in Characters first."; }
+}
+async function ragLoadDocs() {
+  const cid = ragCharacter();
+  if (!cid) return;
+  const view = await api("/webface/characters/" + cid + "/rag/documents");
+  $("rag-provider").textContent = (view.embedding_words || "") + " Vector B: local / hash-ngram-1 (in-tree, always on). FTS: on.";
+  const list = $("rag-docs"); list.innerHTML = "";
+  view.documents.forEach((d, i) => {
+    const li = el("li");
+    li.appendChild(el("span", view.lines[i]));
+    const del = el("button", "Delete", "btn small ghost"); del.type = "button";
+    del.addEventListener("click", () => ragDelete(d.id, view.lines[i]));
+    li.appendChild(del); list.appendChild(li);
+  });
+  $("rag-doc-status").textContent = view.total + " document(s) in this character's RAG store.";
+}
+async function ragDelete(id, line) {
+  if (!window.confirm("Delete this document from the character's RAG store? Its chunks and vectors in every space go with it: " + line)) return;
+  const view = await api("/webface/characters/" + ragCharacter() + "/rag/documents/" + id, { method: "DELETE" });
+  $("rag-doc-status").textContent = view.words;
+  await ragLoadDocs();
+}
+async function ragIngest() {
+  const cid = ragCharacter();
+  if (!cid) { $("rag-ingest-status").textContent = "Pick a character first."; return; }
+  const view = await api("/webface/characters/" + cid + "/rag/documents", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ title: $("rag-title").value, text: $("rag-text").value, pinned: $("rag-pinned").checked })});
+  $("rag-ingest-status").textContent = view.words;
+  $("rag-text").value = ""; $("rag-title").value = ""; $("rag-pinned").checked = false;
+  await ragLoadDocs();
+}
+async function ragSearch() {
+  const cid = ragCharacter();
+  if (!cid) { $("rag-status").textContent = "Pick a character first."; return; }
+  const q = new URLSearchParams(); q.set("q", $("rag-q").value);
+  const view = await api("/webface/characters/" + cid + "/rag/search?" + q.toString());
+  $("rag-degraded").textContent = view.degraded_words || "";
+  const list = $("rag-results"); list.innerHTML = "";
+  view.hits.forEach((h, i) => { const li = el("li", view.lines[i]); list.appendChild(li); });
+  $("rag-status").textContent = view.hits.length + " hit(s).";
+}
+$("rag-character").addEventListener("change", () => ragLoadDocs().catch((e) => { $("rag-doc-status").textContent = e.message; }));
+$("rag-ingest").addEventListener("click", () => ragIngest().catch((e) => { $("rag-ingest-status").textContent = e.message; }));
+$("rag-go").addEventListener("click", () => ragSearch().catch((e) => { $("rag-status").textContent = e.message; }));
+$("rag-q").addEventListener("keydown", (ev) => { if (ev.key === "Enter") ragSearch().catch((e) => { $("rag-status").textContent = e.message; }); });
+ragLoadCharacters().catch((e) => { $("rag-doc-status").textContent = e.message; });

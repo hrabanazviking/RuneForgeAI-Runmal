@@ -31,6 +31,15 @@ drops out, is NAMED in the result's degraded list, and fusion continues on
 the remaining signals - never a crash, never silently presented as full.
 Pinned documents (rag_documents.pinned) get PINNED_RRF_BONUS added to their
 fused score AFTER fusion; the boost is exposed on every boosted hit.
+RAG-04: delete_document() removes ONE document - its row, its chunks, its
+FTS rows and its vectors in EVERY space - in ONE transaction on the
+character's file (the vec0 deletes join the same transaction; the
+connection loads sqlite_vec for exactly that), then rewrites the registry
+counts true. This is D6's tombstone mechanic arriving early because the
+webface DELETE route needs it. vector_a_status() names the ACTIVE Vector A
+provider in words for the RAG panel (W-06 EMBEDDING_NOTE discipline):
+resolved from the character owner's embedding activation + profile exactly
+as ingest resolves it, without embedding anything.
 """
 
 from __future__ import annotations
@@ -702,6 +711,152 @@ class RagService:
             return [dict(r) for r in conn.execute("SELECT * FROM rag_documents ORDER BY ingested_at, id")]
         finally:
             conn.close()
+
+    # -- RAG-04: document records, provider words, delete ----------
+    def _document_record(self, conn, row) -> dict:
+        record = dict(row)
+        record["pinned"] = bool(record.get("pinned"))
+        try:
+            record["extractor"] = json.loads(record.pop("extractor_json") or "{}")
+        except ValueError:
+            record["extractor"] = {}
+        chunk_ids = [r[0] for r in conn.execute("SELECT id FROM rag_chunks WHERE document_id=? ORDER BY chunk_index", (record["id"],))]
+        record["chunk_ids"] = chunk_ids
+        record["chunk_count"] = len(chunk_ids)
+        return record
+
+    def get_document(self, character_id: str, document_id: str):
+        _validate_character_id(character_id)
+        path = self.store_path(character_id)
+        if not path.exists():
+            return None
+        conn = sqlite3.connect(path)
+        try:
+            conn.row_factory = sqlite3.Row
+            row = conn.execute("SELECT * FROM rag_documents WHERE id=?", (document_id,)).fetchone()
+            return self._document_record(conn, row) if row else None
+        finally:
+            conn.close()
+
+    def list_document_records(self, character_id: str) -> list:
+        _validate_character_id(character_id)
+        path = self.store_path(character_id)
+        if not path.exists():
+            return []
+        conn = sqlite3.connect(path)
+        try:
+            conn.row_factory = sqlite3.Row
+            rows = conn.execute("SELECT * FROM rag_documents ORDER BY ingested_at, id").fetchall()
+            return [self._document_record(conn, r) for r in rows]
+        finally:
+            conn.close()
+
+    def chunk_space_counts(self, character_id: str, chunk_ids: list) -> dict:
+        """Per-space counts for ONE chunk set (a document's own indexing outcome)."""
+        if not chunk_ids:
+            return {}
+        path = self.store_path(character_id)
+        if not path.exists():
+            return {}
+        conn = sqlite3.connect(path)
+        try:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "vec_spaces" not in tables or "vec_ids" not in tables:
+                return {}
+            placeholders = ",".join("?" for _ in chunk_ids)
+            rows = conn.execute(f"SELECT s.space_key, COUNT(v.doc_id) FROM vec_spaces s JOIN vec_ids v ON v.tbl = s.tbl AND v.doc_id IN ({placeholders}) GROUP BY s.space_key", tuple(chunk_ids)).fetchall()
+            return {key: int(count) for key, count in rows}
+        except sqlite3.Error:
+            return {}
+        finally:
+            conn.close()
+
+    def vector_a_status(self, character_id: str) -> dict:
+        """The ACTIVE Vector A provider, in words, for this character's owner.
+
+        Mirrors the ingest-time resolution (owner -> embedding_activation
+        -> profile) with plain reads: nothing is embedded and nothing is
+        written. ``words`` is the panel sentence: either
+        "Vector A: <backend> / <model>" or the not-configured sentence.
+        """
+        not_configured = {"configured": False, "provider": "", "model": "", "reason": "", "words": "Vector A: not configured — lexical + local signals only"}
+        owner_id = self._character_owner_id(character_id)
+        if owner_id is None or not self.main_db_path.exists():
+            return {**not_configured, "reason": "no_character_owner"}
+        conn = sqlite3.connect(self.main_db_path)
+        try:
+            try:
+                row = conn.execute("SELECT profile_id FROM embedding_activation WHERE user_id=?", (owner_id,)).fetchone()
+            except sqlite3.Error:
+                return {**not_configured, "reason": "no_active_embedding_profile"}
+            if row is None or not row[0]:
+                return {**not_configured, "reason": "no_active_embedding_profile"}
+            profile = conn.execute("SELECT embedding_backend, embedding_model FROM backend_profiles WHERE id=? AND user_id=?", (row[0], owner_id)).fetchone()
+        finally:
+            conn.close()
+        if profile is None:
+            return {**not_configured, "reason": "active_embedding_profile_missing"}
+        backend, model = (profile[0] or ""), (profile[1] or "")
+        if not backend:
+            return {**not_configured, "reason": "no_embedding_profile_configured"}
+        defaults = {"ollama": "nomic-embed-text", "aesir": "local-embed", "openai": "text-embedding-3-small", "fake": "fake-embeddings"}
+        model = model or defaults.get(backend, "")
+        words = f"Vector A: {backend} / {model}" if model else f"Vector A: {backend}"
+        return {"configured": True, "provider": backend, "model": model, "reason": "", "words": words}
+
+    def delete_document(self, character_id: str, document_id: str):
+        """Remove ONE document completely, in ONE transaction (RAG-04/D6).
+
+        The document row, its chunks, its FTS rows and its vectors in
+        EVERY space are deleted inside a single transaction on the
+        character's own file: the connection loads sqlite_vec so the
+        vec0 row deletes join the same transaction as the table
+        deletes - all of it lands or none of it does. Registry counts
+        (documents / chunks / space_counts_json) are rewritten from the
+        true store counts afterwards. Returns the deletion record, or
+        None when the character has no store or the document is not in
+        it. The store FILE is never removed (park-never-delete stands).
+        """
+        _validate_character_id(character_id)
+        path = self.store_path(character_id)
+        if not path.exists():
+            return None
+        owner = self._file_owner(character_id)
+        if owner is not None and owner != character_id:
+            raise ValueError(f"RAG store owner mismatch: file at {path} belongs to {owner!r}, not {character_id!r}")
+        conn = sqlite3.connect(path)
+        try:
+            try:
+                import sqlite_vec
+
+                conn.enable_load_extension(True)
+                sqlite_vec.load(conn)
+                conn.enable_load_extension(False)
+            except Exception:
+                pass  # vec_ids cleanup below still keeps counts + search true
+            row = conn.execute("SELECT id FROM rag_documents WHERE id=?", (document_id,)).fetchone()
+            if row is None:
+                return None
+            chunk_ids = [r[0] for r in conn.execute("SELECT id FROM rag_chunks WHERE document_id=?", (document_id,))]
+            with conn:
+                if chunk_ids:
+                    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    if "vec_spaces" in tables and "vec_ids" in tables:
+                        placeholders = ",".join("?" for _ in chunk_ids)
+                        for (tbl,) in conn.execute("SELECT tbl FROM vec_spaces").fetchall():
+                            if re.fullmatch(r"vec_[0-9a-f]+", tbl or ""):
+                                rowids = [r[0] for r in conn.execute(f"SELECT rowid FROM vec_ids WHERE tbl=? AND doc_id IN ({placeholders})", (tbl, *chunk_ids))]
+                                for rowid in rowids:
+                                    conn.execute(f"DELETE FROM {tbl} WHERE rowid=?", (rowid,))
+                            conn.execute(f"DELETE FROM vec_ids WHERE tbl=? AND doc_id IN ({placeholders})", (tbl, *chunk_ids))
+                conn.execute("DELETE FROM rag_fts WHERE document_id=?", (document_id,))
+                conn.execute("DELETE FROM rag_chunks WHERE document_id=?", (document_id,))
+                conn.execute("DELETE FROM rag_documents WHERE id=?", (document_id,))
+        finally:
+            conn.close()
+        self._register_store(character_id)
+        space_counts = self._sync_registry_counts(character_id)
+        return {"document_id": document_id, "character_id": character_id, "deleted": True, "chunk_ids": chunk_ids, "chunk_count": len(chunk_ids), "space_counts": space_counts}
 
     def park_store(self, character_id: str) -> bool:
         _validate_character_id(character_id)

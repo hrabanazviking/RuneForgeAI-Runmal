@@ -498,6 +498,21 @@ def make_handler(app: WebfaceApp):
                 if match:
                     return self._json(200, w06.memory_detail(
                         app.engine, match.group(1)))
+                match = re.fullmatch(
+                    r"/webface/characters/([^/]+)/rag/documents", path)
+                if match:
+                    return self._json(200, w06.rag_documents(
+                        app.engine, match.group(1)))
+                match = re.fullmatch(
+                    r"/webface/characters/([^/]+)/rag/search", path)
+                if match:
+                    try:
+                        rag_limit = int(q1("limit", "8") or 8)
+                    except ValueError:
+                        rag_limit = 8
+                    return self._json(200, w06.rag_search(
+                        app.engine, match.group(1), q=q1("q"),
+                        limit=max(1, min(50, rag_limit))))
                 if path == "/webface/scenarios":
                     return self._json(200, w06.list_scenarios(
                         app.engine, q=q1("q"),
@@ -1098,6 +1113,21 @@ def make_handler(app: WebfaceApp):
                     return self._json(200, w05.set_persona(
                         app.engine, match.group(1),
                         body.get("character_id")))
+                # ---- RAG-04 RAG panel writes (session-only roads:
+                # _require_user_api above has already answered 401
+                # for anything that is not a signed-in session - a
+                # W-10 agent token is not a session and opens no
+                # road here; the agent RAG door is RAG-08) ----
+                match = re.fullmatch(
+                    r"/webface/characters/([^/]+)/rag/documents", path)
+                if match and method == "POST":
+                    return self._json(201, w06.rag_ingest(
+                        app.engine, match.group(1), self._json_body()))
+                match = re.fullmatch(
+                    r"/webface/characters/([^/]+)/rag/documents/([^/]+)", path)
+                if match and method == "DELETE":
+                    return self._json(200, w06.rag_delete(
+                        app.engine, match.group(1), match.group(2)))
                 # ---- W-06 scenarios ----
                 if method == "POST" and path == "/webface/scenarios":
                     return self._json(200, w06.save_scenario(

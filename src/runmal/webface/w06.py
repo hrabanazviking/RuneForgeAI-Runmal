@@ -37,6 +37,130 @@ from typing import Any
 
 from .engine import EngineError
 
+# ------------------------------------------------- RAG panel (RAG-04)
+#
+# The Memory tab's per-character RAG panel rides the RAG-04
+# engine door (design D3 door 1): GET/POST/DELETE
+# /characters/{id}/rag/documents + GET /characters/{id}/rag/search.
+# This is the character's own RAG store - documents the user hands
+# the character to remember. It is NOT the extracted memories
+# above: those stay read-only (MEMORY_READ_ONLY_NOTE stands
+# untouched), and the panel says so in its own words.
+
+RAG_PANEL_NOTE = (
+    "This is the character's own RAG store: documents you hand "
+    "this character to remember, kept apart from every other "
+    "character. It is not the extracted memories above - those "
+    "are still read-only here. Adding or deleting a document "
+    "here changes only this character's RAG store."
+)
+
+RAG_DELETE_WORDS = (
+    "Document deleted from the character's RAG store - its "
+    "chunks, search rows and vectors in every space went with "
+    "it, in one act."
+)
+
+
+def rag_document_line(row: dict) -> str:
+    row = row if isinstance(row, dict) else {}
+    bits = [str(row.get("title") or "(untitled document)")]
+    count = row.get("chunk_count")
+    if isinstance(count, int):
+        bits.append(f"{count} chunk(s)")
+    if row.get("source_kind"):
+        bits.append(str(row["source_kind"]))
+    if row.get("pinned"):
+        bits.append("pinned")
+    if row.get("ingested_at"):
+        bits.append(str(row["ingested_at"])[:10])
+    return " · ".join(bits)
+
+
+def rag_hit_line(hit: dict) -> str:
+    hit = hit if isinstance(hit, dict) else {}
+    bits = [str(hit.get("title") or "(untitled document)")]
+    paths = hit.get("paths") or []
+    if paths:
+        bits.append("via " + " + ".join(str(p) for p in paths))
+    score = hit.get("score")
+    if isinstance(score, (int, float)):
+        bits.append(f"score {score:.4f}")
+    if hit.get("pinned"):
+        bits.append("pinned")
+    text = str(hit.get("text") or "").strip().split("\n")[0][:80]
+    if text:
+        bits.append(text)
+    return " · ".join(bits)
+
+
+def rag_degraded_words(degraded) -> str:
+    names = [str(d) for d in (degraded or [])]
+    if not names:
+        return ""
+    return ("Degraded: " + ", ".join(names) + " did not run for "
+            "this search - the results above rest on the signals "
+            "that did run, and are named as such.")
+
+
+def rag_documents(engine, character_id: str) -> dict:
+    payload = engine.request(
+        "GET", f"/api/v1/characters/{character_id}/rag/documents")
+    payload = payload if isinstance(payload, dict) else {}
+    rows = [r for r in (payload.get("documents") or []) if isinstance(r, dict)]
+    return {"character_id": character_id, "documents": rows,
+            "lines": [rag_document_line(r) for r in rows],
+            "total": payload.get("total", len(rows)),
+            "space_counts": payload.get("space_counts") or {},
+            "vector_a": payload.get("vector_a") or {},
+            "embedding_words": payload.get("embedding_words") or "",
+            "note": RAG_PANEL_NOTE}
+
+
+def rag_ingest(engine, character_id: str, body: dict) -> dict:
+    body = body if isinstance(body, dict) else {}
+    text = str(body.get("text") or "").strip()
+    if not text:
+        raise EngineError("write or paste the document text first", status=422)
+    record = engine.request(
+        "POST", f"/api/v1/characters/{character_id}/rag/documents",
+        json_body={"text": text, "title": str(body.get("title") or ""),
+                   "source_kind": "webface",
+                   "pinned": bool(body.get("pinned"))})
+    record = record if isinstance(record, dict) else {}
+    words = f"Ingested: {record.get('title') or '(untitled document)'}"
+    count = record.get("chunk_count")
+    if isinstance(count, int):
+        words += f" - {count} chunk(s)"
+    not_indexed = record.get("not_indexed") or []
+    if not_indexed:
+        words += ("; not indexed into " + ", ".join(str(n) for n in not_indexed)
+                  + " (named honestly - the rest of the store still serves it)")
+    return {"document": record, "words": words}
+
+
+def rag_search(engine, character_id: str, q: str = "", limit: int = 8) -> dict:
+    payload = engine.request(
+        "GET", f"/api/v1/characters/{character_id}/rag/search",
+        params={"q": q, "limit": limit})
+    payload = payload if isinstance(payload, dict) else {}
+    hits = [h for h in (payload.get("hits") or []) if isinstance(h, dict)]
+    degraded = payload.get("degraded") or []
+    return {"character_id": character_id, "query": payload.get("query", q),
+            "hits": hits, "lines": [rag_hit_line(h) for h in hits],
+            "degraded": degraded,
+            "degraded_words": rag_degraded_words(degraded)}
+
+
+def rag_delete(engine, character_id: str, document_id: str) -> dict:
+    payload = engine.request(
+        "DELETE",
+        f"/api/v1/characters/{character_id}/rag/documents/{document_id}")
+    return {"deleted": True, "id": document_id,
+            "words": RAG_DELETE_WORDS,
+            "engine": payload if isinstance(payload, dict) else {}}
+
+
 # ------------------------------------------------------------- memory
 
 MEMORY_KINDS = ("nucleus", "episodic", "semantic", "summary")
