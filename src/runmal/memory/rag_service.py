@@ -18,6 +18,19 @@ by chunk id, replace-on-reingest per S401 (same source_kind+source_id replaces i
 chunks/vectors, never duplicates). Registry space_counts_json is rewritten after
 ingest with TRUE per-space counts read back from the store.
 Nothing here ever deletes a RAG file; park_store renames to .db.parked only.
+RAG-03 (D2): rag_retrieve() fuses THREE signals computed inside the character's
+own file only - Vector A KNN, Vector B KNN, FTS5 bm25 - by Reciprocal Rank
+Fusion (RRF_K = 60, per-signal top-50). NOTE, plainly: this RRF law coexists
+with the LEGACY weighted fusion in memory/retrieval.py (VECTOR_WEIGHT 0.65 /
+FTS_WEIGHT 0.35 over memory scopes). The two fusion laws are DELIBERATE and
+separate - the legacy hybrid keeps its banked contract for legacy scopes; the
+RAG path is this new function beside it. Do not "unify" them.
+Query-time degradation mirrors ingest-time: a signal that cannot run (e.g.
+Vector A with no profile configured, or Ollama unreachable at query time)
+drops out, is NAMED in the result's degraded list, and fusion continues on
+the remaining signals - never a crash, never silently presented as full.
+Pinned documents (rag_documents.pinned) get PINNED_RRF_BONUS added to their
+fused score AFTER fusion; the boost is exposed on every boosted hit.
 """
 
 from __future__ import annotations
@@ -40,6 +53,23 @@ from runmal.memory.vectorstore import SqliteVecVectorStore, space_key
 SCHEMA_VERSION = 1
 CHUNK_SIZE = 120
 CHUNK_OVERLAP = 20
+
+# RAG-03 fusion constants (D2). RRF_K is the reciprocal-rank-fusion constant:
+# score(d) = sum over signals of 1 / (RRF_K + rank_signal(d)), ranks 1-based
+# per signal over that signal's own list. SIGNAL_LIMIT caps each signal's
+# list before fusion. PINNED_RRF_BONUS is the fixed post-fusion bonus for
+# chunks of pinned documents: exactly the RRF value of a rank-1 placement in
+# one signal (1 / (60 + 1)) - a pinned chunk is lifted as if one more signal
+# had ranked it first, no more and no less, so the boost is strong enough to
+# surface pinned memory yet cannot bury a chunk every signal ranked top.
+RRF_K = 60
+SIGNAL_LIMIT = 50
+PINNED_RRF_BONUS = 1.0 / (RRF_K + 1)
+
+SIGNAL_VECTOR_A = "vector_a"
+SIGNAL_VECTOR_B = "vector_b"
+SIGNAL_FTS = "fts"
+SIGNAL_ORDER = (SIGNAL_VECTOR_A, SIGNAL_VECTOR_B, SIGNAL_FTS)
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 _TOKEN = re.compile(r"[A-Za-z0-9_]+")
@@ -113,6 +143,50 @@ class RagVectorHit:
 
 
 @dataclass(frozen=True)
+class RagFusedHit:
+    """One rag_retrieve() hit: fused RRF score plus its full trace.
+
+    ``ranks`` maps every signal name to its 1-based rank for this chunk or
+    None when that signal did not rank it; ``paths`` names the signals that
+    DID rank it (cf. legacy RetrievalHit.paths in retrieval.py - the same
+    modelling idea, a different fusion law). ``pinned`` / ``pinned_bonus``
+    expose the post-fusion pinned boost when one was applied.
+    """
+
+    chunk_id: str
+    document_id: str
+    chunk_index: int
+    text: str
+    character_id: str
+    title: str
+    score: float
+    ranks: dict = field(default_factory=dict)
+    paths: tuple = ()
+    pinned: bool = False
+    pinned_bonus: float = 0.0
+
+    def to_dict(self) -> dict:
+        return {"chunk_id": self.chunk_id, "document_id": self.document_id, "chunk_index": self.chunk_index, "text": self.text, "character_id": self.character_id, "title": self.title, "score": self.score, "ranks": dict(self.ranks), "paths": list(self.paths), "pinned": self.pinned, "pinned_bonus": self.pinned_bonus}
+
+
+@dataclass(frozen=True)
+class RagRetrieveResult:
+    """rag_retrieve() result: fused hits + the signals that did NOT run.
+
+    ``degraded`` names every signal that did not run (in SIGNAL_ORDER), so a
+    thinner-than-full fusion is always presented as what it is.
+    """
+
+    character_id: str
+    query: str
+    hits: tuple = ()
+    degraded: tuple = ()
+
+    def to_dict(self) -> dict:
+        return {"character_id": self.character_id, "query": self.query, "hits": [h.to_dict() for h in self.hits], "degraded": list(self.degraded)}
+
+
+@dataclass(frozen=True)
 class IngestedRagDocument:
     document_id: str
     character_id: str
@@ -139,7 +213,8 @@ CREATE TABLE IF NOT EXISTS rag_documents (
     ingested_at TEXT NOT NULL,
     extractor_json TEXT NOT NULL DEFAULT '{}',
     chunk_size INTEGER NOT NULL DEFAULT 120,
-    chunk_overlap INTEGER NOT NULL DEFAULT 20
+    chunk_overlap INTEGER NOT NULL DEFAULT 20,
+    pinned INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS rag_chunks (
     id TEXT PRIMARY KEY,
@@ -200,6 +275,13 @@ class RagService:
         conn = sqlite3.connect(path)
         try:
             conn.executescript(_PER_CHARACTER_SCHEMA)
+            # RAG-03 defensive migration: stores created by RAG-01/02 have a
+            # rag_documents table without the pinned column (CREATE TABLE IF
+            # NOT EXISTS above does not alter an existing table).
+            doc_cols = {r[1] for r in conn.execute("PRAGMA table_info(rag_documents)")}
+            if doc_cols and "pinned" not in doc_cols:
+                conn.execute("ALTER TABLE rag_documents ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
+                conn.commit()
             row = conn.execute("SELECT value FROM rag_store_meta WHERE key='character_id'").fetchone()
             if row is None:
                 conn.execute("INSERT INTO rag_store_meta(key, value) VALUES('character_id', ?)", (character_id,))
@@ -405,7 +487,7 @@ class RagService:
         self._sync_registry_counts(character_id)
         return self.store_path(character_id)
 
-    def ingest(self, character_id: str, text: str, source_kind: str = "", source_id: str = "", title: str = "", *, extractor=None, chunk_size: int = CHUNK_SIZE, chunk_overlap: int = CHUNK_OVERLAP, claimed_character_id=None) -> IngestedRagDocument:
+    def ingest(self, character_id: str, text: str, source_kind: str = "", source_id: str = "", title: str = "", *, extractor=None, chunk_size: int = CHUNK_SIZE, chunk_overlap: int = CHUNK_OVERLAP, claimed_character_id=None, pinned: bool = False) -> IngestedRagDocument:
         _validate_character_id(character_id)
         owner_for_chunks = claimed_character_id if claimed_character_id is not None else character_id
         if owner_for_chunks != character_id:
@@ -425,7 +507,7 @@ class RagService:
                         conn.execute("DELETE FROM rag_fts WHERE document_id=?", (old_id,))
                         conn.execute("DELETE FROM rag_chunks WHERE document_id=?", (old_id,))
                         conn.execute("DELETE FROM rag_documents WHERE id=?", (old_id,))
-                conn.execute("INSERT INTO rag_documents(id, character_id, source_kind, source_id, title, ingested_at, extractor_json, chunk_size, chunk_overlap) VALUES(?,?,?,?,?,?,?,?,?)", (document_id, character_id, source_kind, source_id, title, now, json.dumps(extractor_payload), chunk_size, chunk_overlap))
+                conn.execute("INSERT INTO rag_documents(id, character_id, source_kind, source_id, title, ingested_at, extractor_json, chunk_size, chunk_overlap, pinned) VALUES(?,?,?,?,?,?,?,?,?,?)", (document_id, character_id, source_kind, source_id, title, now, json.dumps(extractor_payload), chunk_size, chunk_overlap, 1 if pinned else 0))
                 chunk_ids: list = []
                 for index, piece in enumerate(pieces):
                     chunk_id = uuid.uuid4().hex
@@ -510,6 +592,101 @@ class RagService:
         finally:
             conn.close()
 
+    def rag_retrieve(self, character_id: str, query: str, limit: int = 8) -> RagRetrieveResult:
+        """RAG-03: three-signal Reciprocal Rank Fusion over THIS character's file.
+
+        Signals (each computed inside the character's own file only):
+        Vector A KNN (query embedded via the same profile-resolved backend
+        path as ingest; provenance-matched space), Vector B KNN (in-tree
+        local provider), FTS5 bm25 over rag_fts. Each signal contributes
+        its top-SIGNAL_LIMIT list; score(d) = sum of 1 / (RRF_K + rank)
+        over the signals that ranked d. Pinned documents' chunks then get
+        PINNED_RRF_BONUS added AFTER fusion. Ordering is deterministic:
+        fused score descending, ties break by chunk id. ``limit`` applies
+        after fusion + boost.
+
+        Degradation (query-time, mirroring ingest-time): a signal that
+        cannot run - Vector A unresolvable/unreachable, a vector space
+        with no vectors in this file, an FTS query with no tokens - drops
+        out and is NAMED in the result's degraded list; fusion continues
+        on the rest and never crashes. This RRF law is separate from the
+        legacy weighted fusion in retrieval.py (see module docstring).
+        """
+        _validate_character_id(character_id)
+        path = self.store_path(character_id)
+        if not path.exists() or limit < 1:
+            return RagRetrieveResult(character_id=character_id, query=query, hits=(), degraded=SIGNAL_ORDER)
+        owner = self._file_owner(character_id)
+        if owner is not None and owner != character_id:
+            raise ValueError(f"RAG store owner mismatch: file at {path} belongs to {owner!r}, not {character_id!r}")
+        rank_maps: dict = {}
+        info: dict = {}
+        degraded: set = set()
+
+        def _record(signal: str, hits: list) -> None:
+            rmap: dict = {}
+            for index, hit in enumerate(hits):
+                rmap[hit.chunk_id] = index + 1
+                info.setdefault(hit.chunk_id, hit)
+            rank_maps[signal] = rmap
+
+        counts = self._read_space_counts(character_id)
+        # Vector A: embed the query through the profile-resolved path.
+        result_a, _reason = self._embed_vector_a(character_id, [query]) if query else (None, "empty_query")
+        if result_a is None:
+            degraded.add(SIGNAL_VECTOR_A)
+        else:
+            prov_a = result_a.provenance
+            if counts.get(space_key(prov_a), 0) < 1:
+                degraded.add(SIGNAL_VECTOR_A)
+            else:
+                try:
+                    _record(SIGNAL_VECTOR_A, self.search_vector(character_id, result_a.vectors[0], provenance=prov_a, limit=SIGNAL_LIMIT))
+                except Exception:
+                    degraded.add(SIGNAL_VECTOR_A)
+        # Vector B: in-tree local provider, always embeddable; degraded only
+        # when its space holds no vectors in this file (or KNN itself fails).
+        from runmal.lorebooks.vector_match import LocalEmbeddingBackend
+
+        prov_b = LocalEmbeddingBackend().provenance
+        if counts.get(space_key(prov_b), 0) < 1:
+            degraded.add(SIGNAL_VECTOR_B)
+        else:
+            try:
+                _record(SIGNAL_VECTOR_B, self.search_vector(character_id, query, provenance=prov_b, limit=SIGNAL_LIMIT))
+            except Exception:
+                degraded.add(SIGNAL_VECTOR_B)
+        # FTS5 bm25 over rag_fts.
+        if not _TOKEN.findall(query or ""):
+            degraded.add(SIGNAL_FTS)
+        else:
+            try:
+                _record(SIGNAL_FTS, self.search_fts(character_id, query, limit=SIGNAL_LIMIT))
+            except Exception:
+                degraded.add(SIGNAL_FTS)
+        if not rank_maps:
+            return RagRetrieveResult(character_id=character_id, query=query, hits=(), degraded=tuple(s for s in SIGNAL_ORDER if s in degraded))
+        scores: dict = {}
+        for rmap in rank_maps.values():
+            for chunk_id, rank in rmap.items():
+                scores[chunk_id] = scores.get(chunk_id, 0.0) + 1.0 / (RRF_K + rank)
+        conn = sqlite3.connect(path)
+        try:
+            placeholders = ",".join("?" for _ in scores)
+            pinned_by_chunk = {cid: bool(pinned) for cid, pinned in conn.execute(f"SELECT c.id, COALESCE(d.pinned, 0) FROM rag_chunks c LEFT JOIN rag_documents d ON d.id = c.document_id WHERE c.id IN ({placeholders})", tuple(scores))}
+        finally:
+            conn.close()
+        hits: list = []
+        for chunk_id, base_score in scores.items():
+            pinned = pinned_by_chunk.get(chunk_id, False)
+            bonus = PINNED_RRF_BONUS if pinned else 0.0
+            src = info[chunk_id]
+            ranks = {signal: rank_maps.get(signal, {}).get(chunk_id) for signal in SIGNAL_ORDER}
+            paths = tuple(signal for signal in SIGNAL_ORDER if ranks[signal] is not None)
+            hits.append(RagFusedHit(chunk_id=chunk_id, document_id=src.document_id, chunk_index=src.chunk_index, text=src.text, character_id=src.character_id, title=src.title, score=base_score + bonus, ranks=ranks, paths=paths, pinned=pinned, pinned_bonus=bonus))
+        hits.sort(key=lambda h: (-h.score, h.chunk_id))
+        return RagRetrieveResult(character_id=character_id, query=query, hits=tuple(hits[:limit]), degraded=tuple(s for s in SIGNAL_ORDER if s in degraded))
+
     def space_counts(self, character_id: str) -> dict:
         _validate_character_id(character_id)
         return self._read_space_counts(character_id)
@@ -556,6 +733,10 @@ def ingest(character_id: str, text: str, source_kind: str = "", source_id: str =
 
 def search_fts(character_id: str, query: str, limit: int = 10, *, base_path=None) -> list:
     return RagService(base_path).search_fts(character_id, query, limit)
+
+
+def rag_retrieve(character_id: str, query: str, limit: int = 8, *, base_path=None) -> RagRetrieveResult:
+    return RagService(base_path).rag_retrieve(character_id, query, limit)
 
 
 def park_store(character_id: str, *, base_path=None) -> bool:
