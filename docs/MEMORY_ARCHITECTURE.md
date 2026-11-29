@@ -187,3 +187,21 @@ Portability (INV-025): memories and provenance live in the main SQLite
 database, so the S114 online-backup foundation covers them; derived
 vector/FTS state is rebuildable via `rebuild_memory` (S415) and is
 excluded from the definition of canonical truth.
+
+## 17. Per-character RAG (RAG campaign, RAG-01…RAG-08) — pointer
+
+Alongside the scoped memory system above, Rúnmál now carries a
+per-character RAG system: one SQLite store file per character
+(`rag/<character_id>.db`), a `rag_stores` registry in the main
+DB (migration m0044), three retrieval signals fused by
+Reciprocal Rank Fusion, three write doors (webface, extraction,
+agent), and a `memory_retrieved` composition slot. It does not
+replace anything in §§1–16: the legacy scopes keep the legacy
+hybrid path and its 0.65/0.35 weighted fusion law; the RAG path
+is a separate law (RRF over ranks) for character-private
+material. The full as-built description — store layout, spaces
+and INV-019 provenance, the two-fusion-laws warning, the three
+doors, the isolation model and its north-star proof, the
+endless mechanics, the degradation contract, the RAG-06 latency
+finding stated plainly, and the mxbai non-decision — lives in
+**`docs/RAG_ARCHITECTURE.md`**, which governs the RAG system.

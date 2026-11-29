@@ -39,7 +39,7 @@ from runmal.hub.router import router as hub_router
 from runmal.inspector.router import router as inspector_router
 from runmal.library.router import router as library_router
 from runmal.lorebooks.router import router as lorebooks_router
-from runmal.memory.rag_router import reject_agent_token, router as rag_router
+from runmal.memory.rag_router import rag_agent_door, router as rag_router
 from runmal.memory.router import router as memories_router
 from runmal.persona.router import router as persona_router
 from runmal.plugins import service as plugin_service
@@ -125,6 +125,21 @@ def require_local_auth(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Missing or invalid local credential",
     )
+
+
+def require_rag_auth(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> None:
+    """Auth for the RAG router (RAG-08): local auth as everywhere,
+    OR the agent-door identity ``rag_agent_door`` already resolved
+    and stashed on the request for the ingest road. The door guard
+    runs first and only ever stashes an identity for a live agent
+    token on POST .../rag/documents; every other road falls
+    through to the ordinary local-auth answer."""
+    if getattr(request.state, "rag_agent", None):
+        return
+    return require_local_auth(request, credentials)
 
 
 def default_session_factory() -> async_sessionmaker[AsyncSession]:
@@ -262,7 +277,7 @@ def create_app(
     app.include_router(
         rag_router,
         prefix="/api/v1",
-        dependencies=[Depends(reject_agent_token), Depends(require_local_auth)],
+        dependencies=[Depends(rag_agent_door), Depends(require_rag_auth)],
     )
     app.include_router(
         voice_router,

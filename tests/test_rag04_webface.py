@@ -14,10 +14,14 @@ Auth law pinned here:
 - another owner's character -> 404 on read, write, search AND
   delete (the characters router's convention: a miss is a miss).
 - a W-10 webface agent token (``rma_...``, digest-stored in the
-  webface store, opens ONLY /agent/v1 roads) is refused on the
-  engine write roads (403 by the rag_router guard; it is not the
-  engine credential and not a browser session) and on the
-  webface panel roads (401: not a session).
+  webface store) was refused on the engine write roads in RAG-04;
+  RAG-08 deliberately changed that law for ONE road: a live token
+  bound to the character's owner may POST documents (provenance
+  kind="agent"; battery in test_rag08_agent.py). DELETE stays
+  refused, and a token the engine cannot resolve (this module
+  mints in a store the engine is not pointed at) is still refused
+  on POST. On the webface panel roads an agent token is refused
+  (401: not a session) - unchanged.
 """
 
 from __future__ import annotations
@@ -196,6 +200,12 @@ def test_delete_document_service_level_single_store(env):
 
 
 def test_agent_token_refused_on_engine_write_roads(env, tmp_path):
+    # RAG-08 NOTE: this module mints its token in a store under
+    # tmp_path that the engine is NOT pointed at (no
+    # RUNMAL_WEBFACE_DATA_DIR), so to the engine the token is
+    # unknown and POST stays refused here. The bound-owner happy
+    # path - engine pointed at the minting store - is pinned by
+    # test_rag08_agent.py, where POST succeeds as an agent write.
     store = Store(tmp_path / "webface-store")
     user = store.create_user("volmarr", hash_password("long-enough-1"))
     from runmal.webface import w10
@@ -211,6 +221,27 @@ def test_agent_token_refused_on_engine_write_roads(env, tmp_path):
     assert posted.status_code == 403 and "agent" in posted.json()["detail"]
     # Nothing was written by the refused attempts.
     assert env["client"].get(base + "/documents").json()["total"] == 0
+
+
+def test_agent_token_bound_owner_post_now_succeeds(env, tmp_path, monkeypatch):
+    # RAG-08 deliberate law change: with the engine pointed at the
+    # minting store (the pair's shared state), a live agent token
+    # POSTing to the owner's own character SUCCEEDS, provenance-
+    # stamped kind="agent" - while DELETE stays refused.
+    face_dir = tmp_path / "webface-store"
+    monkeypatch.setenv("RUNMAL_WEBFACE_DATA_DIR", str(face_dir))
+    store = Store(face_dir)
+    user = store.create_user("volmarr", hash_password("long-enough-1"))
+    from runmal.webface import w10
+    _view, agent_token = w10.create_agent_token(store, user["id"], "Yrsa")
+    base = _rag(env, env["char_id"])
+    headers = {"Authorization": f"Bearer {agent_token}"}
+    posted = env["client"].post(base + "/documents", json={"text": DOC_TEXT}, headers=headers)
+    assert posted.status_code == 201, posted.text
+    assert posted.json()["extractor"]["kind"] == "agent"
+    deleted = env["client"].delete(base + "/documents/whatever", headers=headers)
+    assert deleted.status_code == 403
+    assert env["client"].get(base + "/documents").json()["total"] == 1
 
 
 # ------------------------------------------------------------ webface panel
