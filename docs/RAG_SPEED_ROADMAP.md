@@ -241,3 +241,39 @@ this slice banks as a pure measurement — a successful outcome for
 an evidence slice. The rag03 `SIGNAL_LIMIT == 50` pin stands
 unchanged. Smoke battery (no code changed): test_rag_speed +
 test_rag03_fusion = 21 passed.
+
+## Campaign completion — SPD-07 (2026-11-29)
+
+**CAMPAIGN COMPLETE — the gate is MET.**
+
+- **Formal gate run** (`scripts/rag_speed_bench.py` on the real
+  100k store, RAG-06 method; log
+  `~/rag-speed-tmp/spd07_gate_bench.log`): loadavg 1.31 / 2.14 /
+  2.71 at start, MemAvailable ~32.98 GB, store 799,035,392 B,
+  both spaces at 100,000 chunks. End-to-end **p50 229.5 ms /
+  p95 238.2 ms / max 243.7 ms — BUDGET p95 < 250 ms: MET.**
+  Per-signal medians: FTS 138.4 ms, Vector B 115.9 ms,
+  Vector A 180.5 ms. One run, in a quiet window, in line with
+  the SPD-05/06 pattern — no contention re-run needed.
+- **Stretch check:** p50 < 100 ms ambition **NOT met**
+  (229.5 ms), reported honestly; it was never the gate.
+- **Before/after:** RAG-06 baseline p50 2,056.9 / p95 2,105.2 ms
+  → gate p50 229.5 / p95 238.2 ms (≈ 8.8× on p95).
+- **Full suite, once** (log `~/rag-speed-tmp/spd07_full_suite.log`,
+  1:56:00): **6,811 passed / 60 failed / 17 skipped.**
+  Failure-by-failure classification: 28 migration-era pins,
+  14 route-census pins, 11 parity-citation pins, 2 P-232
+  gate-record pins, 2 p205 bridge, 1 s706, 1 p011, and 1
+  p077 longchat timing tripwire that failed only under
+  full-suite contention (median append 0.495 s vs 0.2 s
+  tripwire) and **passes standalone** on the final tree
+  (p077 file re-run: 16 passed, only its known migration pin
+  failed) — the tripwire exercises chat `append_message`, a
+  path SPD-01…06 never touched. **Zero new failures caused
+  by SPD-01…06; zero failures outside the known pre-existing
+  families.** Totals differ from the RAG-close tally
+  (6,857 / 59 / 6) because collection changed (SPD slices
+  added tests; more environment-dependent skips) — the
+  failure classification is the verdict, and it is clean.
+- `docs/RAG_ARCHITECTURE.md` §9 carries the closing record
+  (hand-edited, append/supersede only, nothing removed).

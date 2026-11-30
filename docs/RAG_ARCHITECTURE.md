@@ -233,6 +233,58 @@ dominated by the store's per-vector commit; a batched-commit
 insert path would roughly halve backfill time (Vector A backfill
 measured 9.1 ms/chunk).
 
+### §9 update — RAG SPEED RUN close (SPD-07, 2026-11-29): the gate is MET
+
+This update supersedes the "future slice" outlook above; nothing
+above is removed — it stands as the RAG-06 record. The RAG SPEED
+RUN campaign (SPD-00…SPD-07; `docs/RAG_SPEED_ROADMAP.md`) closed
+the gap with per-signal cost work on the same 100k store, by the
+same RAG-06 method (5 warm-up + 120 distinct queries, limit=8).
+
+Mechanisms now in production:
+
+- **SPD-01 read-path tuning:** `mmap_size` / `cache_size` /
+  `temp_store=MEMORY` PRAGMAs applied to the connections the
+  retrieve path opens.
+- **SPD-02 counts cache:** store counts served from a cache on
+  the retrieve path instead of being recounted per call.
+- **SPD-03 FTS reconstruction:** the FTS query path rebuilt,
+  with a rarity filter and `optimize_store` maintenance
+  (FTS 348 → 140 ms class).
+- **SPD-04 parallel signals:** the three signals execute
+  concurrently on a persistent 3-thread pool; end-to-end is the
+  slowest signal + ~33 ms, semantics unchanged, determinism
+  proven 120/120.
+- **SPD-05 two-stage int8 quantized retrieval:** a derived
+  per-space int8 quantized index (held in the derived-index
+  registry, rebuildable from the exact vectors) produces coarse
+  candidates and the exact vectors rescore them; when the
+  derived index is absent or stale the retrieve falls back to
+  the exact path — the fallback discipline is part of the
+  mechanism, not an error. Recall vs exact: Vector A 1.0000,
+  Vector B 0.9998.
+- **SPD-06 depth ablation:** `SIGNAL_LIMIT` **stays 50**. Depth
+  25 bought ~6% latency but failed the recall bar (mean fused
+  overlap@8 0.8667 against the required ≥ 0.99, top-1 changed
+  on 103/120 queries), so no depth cut was taken.
+
+Formal gate run (SPD-07, `scripts/rag_speed_bench.py`,
+2026-11-29; log `~/rag-speed-tmp/spd07_gate_bench.log`):
+loadavg 1.31 / 2.14 / 2.71 at start, MemAvailable ~32.98 GB,
+store file 799,035,392 B, both spaces indexed at 100,000 chunks.
+
+- End-to-end **p50 = 229.5 ms, p95 = 238.2 ms, max = 243.7 ms**
+  — **BUDGET p95 < 250 ms: MET.**
+- Per-signal medians (limit=50): FTS 138.4 ms, Vector B
+  115.9 ms, Vector A 180.5 ms.
+- Stretch ambition p50 < 100 ms: **NOT met** (229.5 ms),
+  recorded honestly; it was an ambition, never the gate.
+
+The before/after arc: RAG-06 baseline p50 2,056.9 / p95
+2,105.2 ms → SPD-07 gate p50 229.5 / p95 238.2 ms (≈ 8.8× on
+p95) — no result cache as the mechanism, the store unshrunk,
+the query set unweakened.
+
 ## 10. The mxbai non-decision
 
 A second NEURAL space was designed as a candidate only:
