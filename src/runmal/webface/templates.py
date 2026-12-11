@@ -32,6 +32,8 @@ TABS: list[tuple[str, str, str | None]] = [
 ]
 
 TAB_SLUGS = {slug for slug, _label, _slice in TABS}
+TAB_GROUPS: list[tuple[str, int]] = [
+    ("Chat hall", 4), ("Library", 4), ("Workshop", 5), ("House", 5)]
 PENDING = {slug: (label, sl) for slug, label, sl in TABS if sl}
 
 
@@ -50,14 +52,21 @@ def layout(title, body, user=None, active_tab=None, flash=None,
             appearance_style = (
                 f'<style id="appearance-css">{css}</style>')
     if user:
-        tabs = "".join(
-            f'<a class="tab{" active" if slug == active_tab else ""}"'
-            f' href="/{slug}">{e(label)}</a>'
-            for slug, label, _sl in TABS)
+        _parts = []
+        _i = 0
+        for _gname, _count in TAB_GROUPS:
+            _parts.append(f'<span class="tab-group">{e(_gname)}</span>')
+            for slug, label, _sl in TABS[_i:_i + _count]:
+                _parts.append(
+                    f'<a class="tab{" active" if slug == active_tab else ""}"'
+                    f' href="/{slug}">{e(label)}</a>')
+            _i += _count
+        tabs = "".join(_parts)
+        acct_tag = ('<span class="tag">Agent account</span> '
+                    if user["account_type"] != "human" else "")
         nav = (f'<nav class="tabs">{tabs}</nav>'
                f'<div class="who">Signed in as '
-               f'<b>{e(user["username"])}</b> '
-               f'<span class="tag">{e(user["account_type"])}</span> '
+               f'<b>{e(user["username"])}</b> {acct_tag}'
                '<form method="post" action="/logout" class="inline">'
                '<button class="btn ghost small" type="submit">'
                "Log out</button></form></div>")
@@ -78,7 +87,7 @@ def layout(title, body, user=None, active_tab=None, flash=None,
             f"{nav}</div></header>"
             f"<main class=\"wrap\">{flash_html}{body}</main>"
             "<footer class=\"face-foot wrap\">Rúnmál web face — "
-            "the same engine, the same history, on every device."
+            "Your characters and chats, on every device."
             "</footer>"
             "<script src=\"/static/pwtoggle.js\"></script>"
             "<script src=\"/static/entrybox.js\"></script>"
@@ -122,7 +131,10 @@ def login_page(error=None, note=None):
 
 
 def register_page(error=None):
-    body = (_auth_form("/register", "Register", "Create account", error)
+    body = ("<p class=\"muted center\">Pick a name and a password of "
+            "at least eight characters. You will be signed in and taken "
+            "straight to Chat.</p>"
+            + _auth_form("/register", "Register", "Create account", error)
             + '<p class="muted center">Already have an account? '
             '<a href="/login">Log in</a>.</p>')
     return layout("Register", body, user=None)
@@ -139,10 +151,10 @@ def account_page(user, session_expires_text, data=None, flash=None,
     parts.append(f"<p>Username: <b>{e(user['username'])}</b></p>")
     parts.append(
         f"<p>Account type: <span class=\"tag\">"
-        f"{e(user['account_type'])}</span></p>")
+        f"{'Agent account' if user['account_type'] != 'human' else 'Personal account'}</span></p>")
     parts.append(f"<p>Session valid until: {e(session_expires_text)}</p>")
     parts.append(
-        '<p><a href="/firstrun">First-Run Setup</a> - connect a mind, '
+        '<p><a href="/firstrun">First-Run Setup</a> - connect a model, '
         'meet someone, set your name.</p>')
     # -- change password --
     parts.append("<h2>Change password</h2>")
@@ -267,7 +279,7 @@ def chat_page(user):
             "<aside class=\"chat-side card\">"
             "<label>Character<select id=\"char-select\" class=\"entry-box\"></select></label>"
             "<div id=\"firstrun-banner\" hidden><p>New here? <a href=\"/firstrun\">Run "
-            "First-Run Setup</a> - connect a mind and meet someone. <button "
+            "First-Run Setup</a> - connect a model and meet someone. <button "
             "id=\"firstrun-dismiss\" class=\"btn ghost small\" "
             "type=\"button\">Dismiss</button></p></div>"
             "<button id=\"new-chat\" class=\"btn\" type=\"button\">"
@@ -294,33 +306,35 @@ def chat_page(user):
             "disabled>Stop</button>"
             "</div>"
             "<p id=\"chat-status\" class=\"muted\"></p>"
-            "<h2>Message actions</h2>"
-            "<p class=\"muted\">Pick a message, then act on it. Swipe "
-            "position and pin state are written on each row.</p>"
+            "<h2>Work on one message</h2>"
+            "<p class=\"muted\">First pick a message in the list below - "
+            "it is named on its row - then use a button under the list. "
+            "Versions are the other answers the character gave to the "
+            "same message; pinning keeps a message at the top.</p>"
             "<ul id=\"msg-list\" class=\"chat-list\"></ul>"
             "<div class=\"row\">"
-            "<button id=\"m-edit\" class=\"btn small\" type=\"button\">Edit…</button>"
-            "<button id=\"m-delete\" class=\"btn small ghost\" type=\"button\">Delete</button>"
-            "<button id=\"m-prev\" class=\"btn small ghost\" type=\"button\">◀ Swipe</button>"
-            "<button id=\"m-next\" class=\"btn small ghost\" type=\"button\">Swipe ▶</button>"
-            "<button id=\"m-swipes\" class=\"btn small ghost\" type=\"button\">Swipes…</button>"
-            "<button id=\"m-branch\" class=\"btn small ghost\" type=\"button\">Branch…</button>"
-            "<button id=\"m-pin\" class=\"btn small ghost\" type=\"button\">Pin/Unpin</button>"
-            "<button id=\"m-copy\" class=\"btn small ghost\" type=\"button\">Copy</button>"
+            "<button id=\"m-edit\" class=\"btn small\" type=\"button\">Edit message</button>"
+            "<button id=\"m-delete\" class=\"btn small ghost\" type=\"button\">Delete message</button>"
+            "<button id=\"m-prev\" class=\"btn small ghost\" type=\"button\">◀ Previous version</button>"
+            "<button id=\"m-next\" class=\"btn small ghost\" type=\"button\">Next version ▶</button>"
+            "<button id=\"m-swipes\" class=\"btn small ghost\" type=\"button\">All versions…</button>"
+            "<button id=\"m-branch\" class=\"btn small ghost\" type=\"button\">New chat from here…</button>"
+            "<button id=\"m-pin\" class=\"btn small ghost\" type=\"button\">Pin or unpin</button>"
+            "<button id=\"m-copy\" class=\"btn small ghost\" type=\"button\">Copy text</button>"
             "</div>"
             "<div id=\"msg-panel\"></div>"
-            "<h2>Chat actions</h2>"
+            "<h2>Whole-chat actions</h2>"
             "<div class=\"row\">"
             "<button id=\"a-regen\" class=\"btn small\" type=\"button\">Regenerate</button>"
             "<button id=\"a-continue\" class=\"btn small ghost\" type=\"button\">Continue</button>"
             "<button id=\"a-impersonate\" class=\"btn small ghost\" "
-            "type=\"button\">Impersonate…</button>"
+            "type=\"button\">Write my next line…</button>"
             "<button id=\"a-note\" class=\"btn small ghost\" "
             "type=\"button\">Author's Note…</button>"
             "<button id=\"a-search\" class=\"btn small ghost\" "
             "type=\"button\">Search Chats…</button>"
             "<button id=\"a-checkpoints\" class=\"btn small ghost\" "
-            "type=\"button\">Checkpoints &amp; Undo…</button>"
+            "type=\"button\">Saved points &amp; undo…</button>"
             "<button id=\"a-delete\" class=\"btn small ghost\" "
             "type=\"button\">Delete chat…</button>"
             "</div>"
@@ -344,6 +358,10 @@ def groups_page(user):
     return layout("Groups", body, user=user, active_tab="groups")
 def characters_page(user):
     body = ("<section class=\"card\"><h1>Characters</h1>"
+            "<p class=\"muted\">The people you chat with. Open one to "
+            "start a chat, edit them, or see their profile and the "
+            "documents they remember. (Library, by contrast, manages "
+            "character card files.)</p>"
             "<div class=\"row\">"
             "<label>Search<input id=\"c-search\" class=\"entry-box\"></label>"
             "<label>Tag<select id=\"c-tag\" class=\"entry-box\">"
@@ -360,6 +378,9 @@ def characters_page(user):
 
 def library_page(user):
     body = ("<section class=\"card\"><h1>Library</h1>"
+            "<p class=\"muted\">Character card files: import new cards "
+            "and manage the files. To chat with, edit or open a "
+            "character, use the Characters tab.</p>"
             "<h2>Import character cards</h2>"
             "<p>Import JSON or PNG character cards. The file you pick is "
             "read as-is and handed to the engine; the web face never "
@@ -379,12 +400,9 @@ def library_page(user):
             "<ul id=\"l-roster\" class=\"roster\"></ul>"
             "<p id=\"l-status\" class=\"muted\"></p></section>"
             "<section class=\"card\"><h2>Library search</h2>"
-            "<p>One search across the library, as the desktop's "
-            "Library Search dialog runs it: the hub (entry "
-            "descriptions and verified pack contents) always, "
-            "and one chat's bound workspace folder when you "
-            "name the chat. Both searches are literal - the "
-            "engines' own law.</p>"
+            "<p>Search card descriptions and pack contents. If you "
+            "also pick a chat, its workspace folder is searched too. "
+            "The search matches the exact words you type.</p>"
             "<div class=\"row\"><label>Search<input id=\"ls-q\" "
             "class=\"entry-box\"></label>"
             "<label>Kind<select id=\"ls-kind\" class=\"entry-box\">"
@@ -408,14 +426,18 @@ def library_page(user):
 
 def connections_page(user):
     body = ("<section class=\"card\"><h1>Connections</h1>"
-            "<p>Backend profiles: the minds Runmal can think with. "
+            "<p>Model profiles: the models and model services "
+            "Runmal can answer with. You choose which one a chat "
+            "uses in the Chat tab's Model menu; this page is where "
+            "the profiles themselves are made and edited. "
             "API keys are write-only - you can set or clear one, and "
             "the page only ever says whether a key is stored.</p>"
             "<ul id=\"p-list\" class=\"roster\"></ul>"
             "<p id=\"p-status\" class=\"muted\"></p></section>"
             "<section class=\"card\" id=\"p-editor\" hidden></section>"
             "<section class=\"card\"><h2>Pin a profile to a chat</h2>"
-            "<p>A chat answers through the profile pinned to it; "
+            "<p>This is the same choice as the Model menu in Chat, "
+            "done from here instead. A chat answers through the profile pinned to it; "
             "a chat with no pin of its own uses the house default "
             "profile when one is named (the Model menu in the Chat "
             "tab names it). With neither a pin nor a default, a "
@@ -434,9 +456,9 @@ def connections_page(user):
 def firstrun_page(user):
     body = ("<section class=\"card\"><h1>First-Run Setup</h1>"
             "<p id=\"fr-state\" class=\"muted\"></p>"
-            "<h2>1. Connect a mind</h2><div id=\"fr-minds\"></div>"
+            "<h2>1. Connect a model</h2><div id=\"fr-minds\"></div>"
             "<div id=\"fr-connect\"></div>"
-            "<h2>2. Prove it</h2><p id=\"fr-prove\" class=\"muted\">Connect a mind first.</p>"
+            "<h2>2. Prove it</h2><p id=\"fr-prove\" class=\"muted\">Connect a model first.</p>"
             "<h2>3. Meet someone</h2><div id=\"fr-meet\"></div>"
             "<h2>4. Your name</h2>"
             "<div class=\"row\"><label>Your name<input id=\"fr-name\" class=\"entry-box\"></label>"
@@ -475,8 +497,9 @@ def personas_page(user):
             "<p id=\"pn-status\" class=\"muted\"></p></section>"
             "<section class=\"card\"><h2>Per-chat persona</h2>"
             "<p>A chat's persona is the character that chat speaks "
-            "with. Pick a chat, see its persona, switch it or clear "
-            "it.</p>"
+            "with. The usual way to change it is the Persona menu "
+            "inside the chat itself; this section does the same job "
+            "for any chat from one place.</p>"
             "<div class=\"row\"><label>Chat<select id=\"pp-chat\" class=\"entry-box\"></select>"
             "</label>"
             "<label>Persona character<select id=\"pp-char\" class=\"entry-box\"></select></label>"
@@ -491,11 +514,9 @@ def personas_page(user):
             "speaker they were written with. The Chat tab reads the "
             "same engine record, so both views agree.</p>"
             "<p id=\"pp-status\" class=\"muted\"></p></section>"
-            "<section class=\"card\"><h2>Persona files</h2>"
-            "<p>The engine library defines a persona-file format, "
-            "but no engine route serves it, so this page offers no "
-            "persona import or export - there is nothing honest to "
-            "wire a button to.</p></section>"
+            "<p class=\"muted\">Persona files: personas cannot be "
+            "imported or exported as files yet - the profiles above "
+            "are the whole of it for now.</p>"
             "<script src=\"/static/personas.js\"></script>")
     return layout("Personas", body, user=user, active_tab="personas")
 
@@ -547,28 +568,14 @@ def memory_page(user):
             "<ul id=\"m-list\" class=\"roster\"></ul>"
             "<p id=\"m-status\" class=\"muted\"></p></section>"
             "<section class=\"card\" id=\"m-detail\" hidden></section>"
-            "<section class=\"card\"><h2>Character RAG store</h2>"
-            "<p>Documents you hand a character to remember, kept in "
-            "that character's own RAG store - apart from every other "
-            "character. This is not the extracted memories above: "
-            "those stay read-only; adding or deleting here changes "
-            "only the chosen character's RAG store.</p>"
-            "<div class=\"row\"><label>Character<select id=\"rag-character\" class=\"entry-box\"></select></label></div>"
-            "<p id=\"rag-provider\" class=\"muted\"></p>"
-            "<ul id=\"rag-docs\" class=\"roster\"></ul>"
-            "<p id=\"rag-doc-status\" class=\"muted\"></p>"
-            "<h3>Add a document</h3>"
-            "<label>Title<input id=\"rag-title\" class=\"entry-box\"></label>"
-            "<label>Text<textarea id=\"rag-text\" class=\"entry-box\" rows=\"6\"></textarea></label>"
-            "<label class=\"check\"><input type=\"checkbox\" id=\"rag-pinned\"> Pinned</label>"
-            "<div class=\"row\"><button id=\"rag-ingest\" class=\"btn\" type=\"button\">Ingest</button></div>"
-            "<p id=\"rag-ingest-status\" class=\"muted\"></p>"
-            "<h3>Search this character's RAG</h3>"
-            "<div class=\"row\"><label>Query<input id=\"rag-q\" class=\"entry-box\"></label>"
-            "<button id=\"rag-go\" class=\"btn\" type=\"button\">Search</button></div>"
-            "<p id=\"rag-degraded\" class=\"muted\"></p>"
-            "<ul id=\"rag-results\" class=\"roster\"></ul>"
-            "<p id=\"rag-status\" class=\"muted\"></p></section>"
+            "<section class=\"card\"><h2>Documents a character remembers</h2>"
+            "<p>Each character has its own document library, kept on "
+            "that character's profile page - apart from every other "
+            "character, and apart from the memories above. Add, "
+            "remove and search documents there.</p>"
+            "<div class=\"row\"><label>Character<select id=\"rag-character\" class=\"entry-box\"></select></label>"
+            "<button id=\"rag-go-profile\" class=\"btn\" type=\"button\">Open that character's library</button></div>"
+            "<p id=\"rag-doc-status\" class=\"muted\"></p></section>"
             "<section class=\"card\"><h2>Embedding</h2>"
             "<p id=\"m-embed-note\" class=\"muted\"></p></section>"
             "<script src=\"/static/memory.js\"></script>")
@@ -585,13 +592,14 @@ def scenarios_page(user):
             "<p id=\"s-status\" class=\"muted\"></p></section>"
             "<section class=\"card\" id=\"s-editor\" hidden></section>"
             "<section class=\"card\"><h2>Bindings</h2>"
-            "<p>Chats a scenario has been bound to. Unbinding removes "
-            "only the binding record - seeded lines stay.</p>"
+            "<p>Chats this scenario was started in. Removing a chat "
+            "from this list does not delete any lines already written "
+            "in that chat.</p>"
             "<ul id=\"s-bindings\" class=\"roster\"></ul>"
             "<p id=\"s-bind-status\" class=\"muted\"></p></section>"
             "<section class=\"card\"><h2>Import a scenario file</h2>"
-            "<p>Checking a file parses it and reports what mapped "
-            "and what was unmappable - nothing is stored. Storing "
+            "<p>Checking a file reads it and reports what could be "
+            "understood and what could not - nothing is stored. Storing "
             "keeps the parsed scenario as a new definition.</p>"
             "<label>Scenario file<input id=\"s-file\" type=\"file\" accept=\".json\"></label>"
             "<div class=\"row\"><button id=\"s-check\" class=\"btn ghost\" "
@@ -615,6 +623,9 @@ def inspector_page(user):
             "<button id=\"i-load\" class=\"btn\" type=\"button\">Inspect</button>"
             "<button id=\"i-trace\" class=\"btn ghost\" type=\"button\">"
             "Run the trace</button></div>"
+            "<p class=\"muted\">Inspect shows the chat's records. "
+            "Run the trace also builds the next reply's prompt, step "
+            "by step, so you can see exactly what would be sent and why.</p>"
             "<p id=\"i-note\" class=\"muted\"></p>"
             "<p id=\"i-status\" class=\"muted\"></p></section>"
             "<section class=\"card\" id=\"i-trace-box\" hidden><h2>Prompt trace</h2>"
@@ -639,6 +650,9 @@ def inspector_page(user):
 
 def tools_page(user):
     body = ("<section class=\"card\"><h1>Tools</h1>"
+            "<p class=\"muted\">Advanced tools for checking prompt "
+            "templates - the words in double braces that characters "
+            "and scenarios use - before you rely on them.</p>"
             "<p id=\"t-scope\" class=\"muted\"></p>"
             "<h2>Macros the engine knows</h2>"
             "<ul id=\"t-macros\" class=\"roster\"></ul>"
@@ -681,9 +695,9 @@ def tools_page(user):
             "<input id=\"t-c-note\" class=\"entry-box\"></label>"
             "<label>Note depth<input id=\"t-c-depth\" class=\"entry-box\" "
             "value=\"0\"></label>"
-            "<label>Context limit<input id=\"t-c-limit\" class=\"entry-box\" "
+            "<label>Longest prompt allowed (tokens)<input id=\"t-c-limit\" class=\"entry-box\" "
             "value=\"4096\"></label>"
-            "<label>Reserve for reply"
+            "<label>Space kept for the reply (tokens)"
             "<input id=\"t-c-reserve\" class=\"entry-box\" value=\"512\"></label>"
             "<button id=\"t-compose\" class=\"btn\" type=\"button\">Compose</button></div>"
             "<pre id=\"t-c-out\" class=\"words\"></pre>"
@@ -827,7 +841,7 @@ def vision_page(user):
             "<section class=\"card\"><h2>Attach a picture</h2>"
             "<label>Picture<input id=\"s-file\" type=\"file\" "
             "accept=\"image/*\"></label>"
-            "<label>Bind to a message (optional message id)"
+            "<label>Attach to one message (optional - leave empty to attach to the whole chat; a message id goes here)"
             "<input id=\"s-message-id\" class=\"entry-box\"></label>"
             "<label>Describe it as image facts in the same step "
             "<input id=\"s-describe\" type=\"checkbox\"></label>"
@@ -852,10 +866,7 @@ def vision_page(user):
             "class=\"entry-box\"></label>"
             "<label>Question (optional)<input id=\"s-desc-q\" "
             "class=\"entry-box\"></label>"
-            "<label>Ask for a semantic caption (refused plainly "
-            "today: none exists)<input id=\"s-desc-semantic\" "
-            "type=\"checkbox\"></label>"
-            "<div class=\"row\">"
+"<div class=\"row\">"
             "<button id=\"s-describe-btn\" class=\"btn\" type=\"button\">"
             "Describe</button></div>"
             "<pre id=\"s-desc-out\" class=\"words\"></pre>"
@@ -914,7 +925,7 @@ def backups_page(user):
             "<p id=\"b-download-note\" class=\"muted\"></p>"
             "<p><a id=\"b-download\" href=\"#\" hidden>"
             "Download the selected backup</a></p>"
-            "<h2>What this page cannot do</h2>"
+            "<h2>About restoring</h2>"
             "<p id=\"b-delete-note\" class=\"muted\"></p>"
             "<p id=\"b-restore-note\" class=\"muted\"></p></section>"
             "<section class=\"card\"><h2>Import an archive</h2>"
@@ -1002,7 +1013,9 @@ def plugins_page(user):
             "<pre id=\"p-install-out\" class=\"words\"></pre></section>"
             "<section class=\"card\"><h2>Failure reports</h2>"
             "<ul id=\"p-failures\" class=\"roster\"></ul>"
-            "<h2>Also on this router</h2>"
+            "<h2>Quick replies and expression sets</h2>"
+            "<p class=\"muted\">Two small collections that live on "
+            "this page for now.</p>"
             "<p id=\"p-citizen-note\" class=\"muted\"></p>"
             "<h3>Quick replies</h3>"
             "<ul id=\"p-qr\" class=\"roster\"></ul>"
@@ -1025,7 +1038,9 @@ def bridge_page(user):
             "<section class=\"card\"><h2>New credential</h2>"
             "<label>Label<input id=\"br-name\" "
             "class=\"entry-box\"></label>"
-            "<label>Scopes (comma-separated, e.g. "
+            "<label>Scopes (comma-separated - what this credential "
+            "may do: chat:read:* reads chats, chat:write:* writes "
+            "in chats, tts:request asks for speech; e.g. "
             "chat:read:*, chat:write:*, tts:request)"
             "<input id=\"br-scopes\" class=\"entry-box\"></label>"
             "<button id=\"br-create\" class=\"btn\" "
@@ -1055,7 +1070,7 @@ def appearance_page(user):
             "Choosing applies at once and saves.</p>"
             "<p id=\"a-words\" class=\"muted\"></p>"
             "<label>Theme variant<select id=\"a-variant\" class=\"entry-box\">"
-            "<option value=\"dark\">Dark - the void ladder</option>"
+            "<option value=\"dark\">Dark</option>"
             "<option value=\"light\">Light - pale iron &amp; "
             "paper</option></select></label>"
             "<p class=\"muted\">Dark or Light: the same token "

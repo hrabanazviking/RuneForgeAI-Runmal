@@ -153,7 +153,7 @@ $("v-live-stop").addEventListener("click", () => post("/webface/voice/sessions/"
 $("v-speak").addEventListener("click", () => post("/webface/voice/sessions/" + needSession() + "/live/speak", { text: $("v-speak-text").value }).then((turn) => { $("v-speak-out").textContent = "Spoken on the engine host: " + ($("v-speak-text").value); if (turn && turn.error) $("v-speak-out").textContent = turn.error; }).catch((e) => { $("v-speak-out").textContent = e.message; }));
 $("v-interrupt").addEventListener("click", () => post("/webface/voice/sessions/" + needSession() + "/live/interrupt").then(() => { $("v-speak-out").textContent = "Interrupted."; }).catch((e) => { $("v-speak-out").textContent = e.message; }));
 $("v-record-turn").addEventListener("click", () => post("/webface/voice/sessions/" + needSession() + "/turns", { transcript_text: $("v-turn-transcript").value, response_text: $("v-turn-response").value }).then(() => openSession(sessionId)).catch((e) => { $("v-turn-out").textContent = e.message; }));
-$("v-project").addEventListener("click", () => post("/webface/voice/sessions/" + needSession() + "/project").then((view) => { $("v-turn-out").textContent = "Projected into the chat: " + JSON.stringify(view); }).catch((e) => { $("v-turn-out").textContent = e.message; }));
+$("v-project").addEventListener("click", () => post("/webface/voice/sessions/" + needSession() + "/project").then((view) => { $("v-turn-out").textContent = "Added to the chat as messages."; }).catch((e) => { $("v-turn-out").textContent = e.message; }));
 $("v-transcribe").addEventListener("click", () => {
   const file = $("v-clip").files[0];
   post("/webface/voice/transcribe", { filename: file ? file.name : "microphone-recording" })

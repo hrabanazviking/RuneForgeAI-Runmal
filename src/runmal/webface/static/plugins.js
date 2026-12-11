@@ -123,7 +123,7 @@ async function saveSettings() {
     else values[field.name] = input.value;
   });
   const view = await post("/webface/plugins/" + encodeURIComponent(selectedId) + "/settings", { values: values });
-  $("p-settings-status").textContent = "Settings saved: " + JSON.stringify(view.settings.values || {});
+  $("p-settings-status").textContent = "Settings saved.";
   await selectPlugin(selectedId);
 }
 async function deleteSettings() {

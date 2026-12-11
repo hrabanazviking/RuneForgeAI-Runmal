@@ -153,6 +153,6 @@ $("s-send").addEventListener("click", async () => {
     await loadChat();
   } catch (e) { out.textContent = e.message; }
 });
-$("s-describe-btn").addEventListener("click", () => post("/webface/vision/describe", { chat_id: chatId(), attachment_id: $("s-desc-attach").value.trim(), question: $("s-desc-q").value, require_semantic: $("s-desc-semantic").checked }).then((view) => { $("s-desc-out").textContent = view.words; return loadChat(); }).catch((e) => { $("s-desc-out").textContent = e.message; }));
+$("s-describe-btn").addEventListener("click", () => post("/webface/vision/describe", { chat_id: chatId(), attachment_id: $("s-desc-attach").value.trim(), question: $("s-desc-q").value, require_semantic: false }).then((view) => { $("s-desc-out").textContent = view.words; return loadChat(); }).catch((e) => { $("s-desc-out").textContent = e.message; }));
 $("s-watch-add").addEventListener("click", () => post("/webface/vision/watch-folders", { chat_id: chatId(), path: $("s-watch-path").value, recursive: $("s-watch-recursive").checked }).then((view) => { $("s-watch-out").textContent = view.line; return loadChat(); }).catch((e) => { $("s-watch-out").textContent = e.message; }));
 loadProviders().then(loadChats).catch((e) => { $("s-status").textContent = e.message; });

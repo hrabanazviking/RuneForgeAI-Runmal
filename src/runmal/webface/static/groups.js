@@ -240,7 +240,7 @@ function memberRow(g, m) {
     gStatus("Override saved for " + (m.name || m.character_id) + " (activation: " + act.value + ").");
   }, true));
   const peekOut = el("p", "", "muted");
-  box.appendChild(btn("Peek", async () => {
+  box.appendChild(btn("Preview their next line", async () => {
     const out = await gapi("/webface/groups/" + g.id + "/members/" + m.character_id + "/peek");
     peekOut.textContent = out.words || "";
   }, true));
@@ -267,7 +267,7 @@ async function settingsBox(g) {
   const polL = el("label", "Speaker strategy "); polL.appendChild(policy); box.appendChild(polL);
   const deep = await gapi("/webface/groups/" + g.id + "/deepening");
   const mode = selectOf(MODES, deep.generation_mode || "swap");
-  const modeL = el("label", "Generation mode "); modeL.appendChild(mode); box.appendChild(modeL);
+  const modeL = el("label", "How replies are built "); modeL.appendChild(mode); box.appendChild(modeL);
   const selfL = el("label", null, "check"); const selfR = document.createElement("input"); selfR.type = "checkbox"; selfR.checked = !!deep.allow_self_responses;
   selfL.appendChild(selfR); selfL.appendChild(document.createTextNode(" Allow self-responses")); box.appendChild(selfL);
   const auto = deep.auto_mode || {};
@@ -275,8 +275,8 @@ async function settingsBox(g) {
   autoL.appendChild(autoE); autoL.appendChild(document.createTextNode(" Auto mode")); box.appendChild(autoL);
   const maxL = el("label", "Auto max turns "); const maxT = document.createElement("input"); maxT.type = "number"; maxT.classList.add("entry-box"); maxT.value = auto.max_turns || 3; maxL.appendChild(maxT); box.appendChild(maxL);
   const fields = {};
-  for (const key of ["join_prefix", "join_suffix", "scenario_override"]) {
-    const l = el("label", key + " "); const t = document.createElement("textarea"); t.rows = 2; t.classList.add("entry-box");
+  for (const [key, keyLabel] of [["join_prefix", "Words added before a member joins"], ["join_suffix", "Words added after a member joins"], ["scenario_override", "Scenario override (replaces the room scenario)"]]) {
+    const l = el("label", keyLabel + " "); const t = document.createElement("textarea"); t.rows = 2; t.classList.add("entry-box");
     t.setAttribute("data-draft-key", "group:" + g.id + ":deepening:" + key); t.value = deep[key] || ""; l.appendChild(t); box.appendChild(l); fields[key] = t;
   }
   box.appendChild(btn("Save room settings", async () => {
@@ -287,7 +287,7 @@ async function settingsBox(g) {
       join_prefix: fields.join_prefix.value, join_suffix: fields.join_suffix.value,
       scenario_override: fields.scenario_override.value }));
     if (window.RunmalEntryBox) for (const k of Object.keys(fields)) window.RunmalEntryBox.retireDraft(fields[k]);
-    gStatus("Room settings saved — name, strategy and deepening composed over the stored document.");
+    gStatus("Room settings saved.");
     await openRoom(g.id);
   }));
   return box;

@@ -30,6 +30,7 @@ body {
 .brand { color: var(--forge); font-size: 1.3rem; font-weight: 700;
   text-decoration: none; letter-spacing: .04em; }
 .tabs { display: flex; flex-wrap: wrap; gap: 2px; flex: 1 1 auto; }
+.tab-group { color: var(--muted); font-size: 0.72em; text-transform: uppercase; letter-spacing: 0.08em; align-self: center; padding: 6px 2px 6px 10px; }
 .tab { color: var(--muted); text-decoration: none; padding: 6px 10px;
   border-bottom: 2px solid transparent; font-size: .95rem; }
 .tab:hover { color: var(--silver); }

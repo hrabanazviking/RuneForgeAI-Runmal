@@ -537,11 +537,11 @@ async function actNote() {
   const ta = document.createElement("textarea"); ta.rows = 3; ta.value = note.text || ""; ta.classList.add("entry-box");
   ta.setAttribute("data-draft-key", "chat:" + state.chatId + ":authors-note"); box.appendChild(ta);
   const num = (label, val) => { const l = document.createElement("label"); l.textContent = label; const i = document.createElement("input"); i.type = "number"; i.classList.add("entry-box"); i.value = val; l.appendChild(i); box.appendChild(l); return i; };
-  const depth = num("Depth", note.depth != null ? note.depth : 4);
-  const freq = num("Frequency", note.frequency != null ? note.frequency : 1);
+  const depth = num("How many messages back it sits", note.depth != null ? note.depth : 4);
+  const freq = num("Repeat every this many messages", note.frequency != null ? note.frequency : 1);
   const roleL = document.createElement("label"); roleL.textContent = "Role";
   const role = document.createElement("select"); role.classList.add("entry-box");
-  for (const r of ["system", "user", "assistant"]) { const o = document.createElement("option"); o.value = r; o.textContent = r; if (r === note.role) o.selected = true; role.appendChild(o); }
+  for (const [r, rl] of [["system", "Hidden instruction (system)"], ["user", "As if you said it (user)"], ["assistant", "As if the character said it (assistant)"]]) { const o = document.createElement("option"); o.value = r; o.textContent = rl; if (r === note.role) o.selected = true; role.appendChild(o); }
   roleL.appendChild(role); box.appendChild(roleL);
   const enL = document.createElement("label"); enL.className = "check";
   const en = document.createElement("input"); en.type = "checkbox"; en.checked = note.enabled !== false;
@@ -549,7 +549,7 @@ async function actNote() {
   panelButton(box, "Save note", async () => {
     const saved = await api("/webface/chats/" + state.chatId + "/authors-note", jsonOptions("POST", { text: ta.value, depth: Number(depth.value), frequency: Number(freq.value), role: role.value, enabled: en.checked }));
     if (window.RunmalEntryBox) window.RunmalEntryBox.retireDraft(ta);
-    panelText(box, "Saved. The engine now holds: \"" + (saved.text || "") + "\" (depth " + saved.depth + ", every " + saved.frequency + ", role " + saved.role + ", " + (saved.enabled ? "enabled" : "disabled") + ").");
+    panelText(box, "Saved. Your note is " + (saved.enabled ? "on" : "off") + ", sits " + saved.depth + " messages back, and repeats every " + saved.frequency + " message(s).");
   });
 }
 

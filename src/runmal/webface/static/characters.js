@@ -190,12 +190,12 @@ function renderEditor(bundle) {
   const bookSec = sec("Book & Binding");
   if (!bundle.create) {
     bookSec.appendChild(el("p", "Character book: " + (bundle.book_entry_count || 0) +
-      " entr(ies) travel with this card. Entry editing lives in the Lorebooks tab (W-05)."));
+      " entr(ies) travel with this card. Entry editing lives in the Lorebooks tab."));
     const b = bundle.binding || {};
     bookSec.appendChild(el("p", b.bound ? "Bound lorebook id: " + (b.lorebook_id || "") : "No lorebook bound."));
     const sel = el("select"); sel.id = "bind-book"; sel.classList.add("entry-box");
     for (const book of bundle.lorebooks || []) { const o = el("option", book.name || book.id); o.value = book.id; sel.appendChild(o); }
-    const prec = el("input"); prec.id = "bind-prec"; prec.classList.add("entry-box"); prec.placeholder = "precedence (optional)";
+    const prec = el("input"); prec.id = "bind-prec"; prec.classList.add("entry-box"); prec.placeholder = "order (optional - lower comes first)";
     const bindBtn = el("button", "Bind", "btn small"); bindBtn.type = "button";
     bindBtn.addEventListener("click", async () => {
       await api("/webface/characters/" + bundle.id + "/binding", { method: "PUT",
