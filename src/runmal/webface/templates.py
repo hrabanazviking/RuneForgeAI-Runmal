@@ -18,7 +18,6 @@ TABS: list[tuple[str, str, str | None]] = [
     ("personas", "Personas", None),
     ("lorebooks", "Lorebooks", None),
     ("connections", "Connections", None),
-    ("generation", "Generation", None),
     ("memory", "Memory", None),
     ("scenarios", "Scenarios", None),
     ("inspector", "Inspector", None),
@@ -271,9 +270,6 @@ def chat_page(user):
             "First-Run Setup</a> - connect a mind and meet someone. <button "
             "id=\"firstrun-dismiss\" class=\"btn ghost small\" "
             "type=\"button\">Dismiss</button></p></div>"
-            "<label>Preset for the open chat<select id=\"preset-select\" class=\"entry-box\">"
-            "</select></label>"
-            "<button id=\"preset-apply\" class=\"btn ghost\" type=\"button\">Apply preset</button>"
             "<button id=\"new-chat\" class=\"btn\" type=\"button\">"
             "New chat</button>"
             "<ul id=\"chat-list\" class=\"chat-list\"></ul>"
@@ -284,6 +280,9 @@ def chat_page(user):
             "<button id=\"model-default\" class=\"btn ghost small\" type=\"button\">"
             "Make this the house default</button>"
             "<span id=\"model-note\" class=\"muted\"></span></div>"
+            "<div class=\"row persona-row\"><label>Persona"
+            "<select id=\"persona-select\" class=\"entry-box\"></select></label>"
+            "<span id=\"persona-note\" class=\"muted\"></span></div>"
             "<p id=\"mind-line\" class=\"mind-line\"></p>"
             "<div id=\"messages\" class=\"messages\"></div>"
             "<div id=\"no-mind\"></div>"
@@ -322,6 +321,8 @@ def chat_page(user):
             "type=\"button\">Search Chats…</button>"
             "<button id=\"a-checkpoints\" class=\"btn small ghost\" "
             "type=\"button\">Checkpoints &amp; Undo…</button>"
+            "<button id=\"a-delete\" class=\"btn small ghost\" "
+            "type=\"button\">Delete chat…</button>"
             "</div>"
             "<div id=\"chat-panel\"></div>"
             "</section></div>"
@@ -390,7 +391,6 @@ def library_page(user):
             "<option value=\"\">All kinds</option>"
             "<option value=\"lorebook_pack\">Lorebook packs</option>"
             "<option value=\"scenario_pack\">Scenario packs</option>"
-            "<option value=\"preset_bundle\">Preset bundles</option>"
             "<option value=\"prompt_pack\">Prompt packs</option>"
             "</select></label>"
             "<label>Chat workspace<select id=\"ls-chat\" class=\"entry-box\">"
@@ -431,34 +431,6 @@ def connections_page(user):
     return layout("Connections", body, user=user, active_tab="connections")
 
 
-def generation_page(user):
-    body = ("<section class=\"card\"><h1>Generation</h1>"
-            "<h2>Presets</h2><ul id=\"g-presets\" class=\"roster\"></ul>"
-            "<p id=\"g-status\" class=\"muted\"></p></section>"
-            "<section class=\"card\" id=\"g-editor\" hidden></section>"
-            "<section class=\"card\"><h2>Bundles</h2>"
-            "<ul id=\"g-bundles\" class=\"roster\"></ul></section>"
-            "<section class=\"card\" id=\"g-bundle-editor\" hidden></section>"
-            "<section class=\"card\"><h2>Per-chat override</h2>"
-            "<div class=\"row\"><label>Chat<select id=\"ov-chat\" class=\"entry-box\"></select>"
-            "</label>"
-            "<label>Bundle<select id=\"ov-bundle\" class=\"entry-box\"></select></label></div>"
-            "<div id=\"ov-form\"></div>"
-            "<div class=\"row\"><button id=\"ov-save\" class=\"btn\" type=\"button\">Save "
-            "override</button>"
-            "<button id=\"ov-delete\" class=\"btn ghost\" type=\"button\">Delete "
-            "override</button></div>"
-            "<p id=\"ov-status\" class=\"muted\"></p></section>"
-            "<section class=\"card\"><h2>Resolve preview</h2>"
-            "<div class=\"row\"><label>Chat<select id=\"rv-chat\" class=\"entry-box\"></select>"
-            "</label>"
-            "<button id=\"rv-show\" class=\"btn\" type=\"button\">Show what a send will "
-            "use</button></div>"
-            "<div id=\"rv-out\"></div></section>"
-            "<script src=\"/static/generation.js\"></script>")
-    return layout("Generation", body, user=user, active_tab="generation")
-
-
 def firstrun_page(user):
     body = ("<section class=\"card\"><h1>First-Run Setup</h1>"
             "<p id=\"fr-state\" class=\"muted\"></p>"
@@ -478,7 +450,20 @@ def firstrun_page(user):
 
 def personas_page(user):
     body = ("<section class=\"card\"><h1>Personas</h1>"
-            "<h2>Your name</h2>"
+            "<h2>Your persona profiles</h2>"
+            "<p>Each persona is your own profile - a name, a picture "
+            "and a description - backed by a mask character you wear "
+            "in chats. Set one as your account default and every new "
+            "chat speaks as it; any chat can wear a different one "
+            "from the Persona menu in the chat itself.</p>"
+            "<ul id=\"pu-list\" class=\"roster\"></ul>"
+            "<div class=\"row\"><label>Name<input id=\"pu-name\" class=\"entry-box\"></label>"
+            "<label>Description<input id=\"pu-desc\" class=\"entry-box\"></label>"
+            "<button id=\"pu-create\" class=\"btn\" type=\"button\">Create persona</button></div>"
+            "<div class=\"row\"><label>Account default<select id=\"pu-default\" class=\"entry-box\"></select></label>"
+            "<button id=\"pu-set-default\" class=\"btn ghost\" type=\"button\">Set default</button></div>"
+            "<p id=\"pu-status\" class=\"muted\"></p></section>"
+            "<section class=\"card\"><h2>Your name</h2>"
             "<p id=\"pn-current\" class=\"muted\">Loading...</p>"
             "<div class=\"row\"><label>Your name in chats"
             "<input id=\"pn-name\" class=\"entry-box\"></label>"
@@ -1107,3 +1092,70 @@ def appearance_page(user):
             "<p id=\"a-status\" class=\"muted\"></p></section>"
             "<script src=\"/static/appearance.js\"></script>")
     return layout("Appearance", body, user=user, active_tab="appearance")
+
+
+def character_profile_page(user, character_id):
+    """Workstream S (2026-12-10): a real per-character profile page.
+    Home of the character's details, its Chat/Profile navigation and
+    its own RAG library (Workstream T). The id rides in a data
+    attribute; profile.js fills the page from the face's own roads."""
+    body = ("<section class=\"card\"><div class=\"row\">"
+            "<span id=\"p-avatar\"></span>"
+            "<h1 id=\"p-name\">Character</h1></div>"
+            "<p id=\"p-desc\" class=\"muted\"></p>"
+            "<div class=\"row\">"
+            "<button id=\"p-chat\" class=\"btn\" type=\"button\">Chat</button>"
+            "<button id=\"p-edit\" class=\"btn ghost\" type=\"button\">Edit character</button>"
+            "</div>"
+            "<p id=\"p-status\" class=\"muted\"></p></section>"
+            "<section class=\"card\"><h2>Knowledge library</h2>"
+            "<p>This character's own RAG library. Chats with this "
+            "character draw on this library only. Add documents in "
+            "bulk - many files at once; text formats, PDF and DOCX "
+            "are read locally, images are captioned by the house "
+            "multimodal model, and every file reports its own result.</p>"
+            "<p id=\"rag-summary\" class=\"muted\"></p>"
+            "<ul id=\"rag-docs\" class=\"roster\"></ul>"
+            "<label>Files<input id=\"rag-files\" type=\"file\" multiple "
+            "accept=\".txt,.md,.markdown,.json,.csv,.log,.rst,.yaml,.yml,.toml,.ini,.py,.js,.html,.htm,.xml,.pdf,.docx,.png,.jpg,.jpeg,.webp,.gif\"></label>"
+            "<button id=\"rag-upload\" class=\"btn\" type=\"button\">Add files to the library</button>"
+            "<p id=\"rag-upload-status\" class=\"muted\"></p>"
+            "<h3>Add text directly</h3>"
+            "<label>Title<input id=\"rag-title\" class=\"entry-box\"></label>"
+            "<label>Text<textarea id=\"rag-text\" class=\"entry-box\" rows=\"6\"></textarea></label>"
+            "<label class=\"check\"><input type=\"checkbox\" id=\"rag-pinned\"> Pinned</label>"
+            "<button id=\"rag-ingest\" class=\"btn ghost\" type=\"button\">Ingest text</button>"
+            "<p id=\"rag-ingest-status\" class=\"muted\"></p>"
+            "<h3>Search this library</h3>"
+            "<div class=\"row\"><label>Search<input id=\"rag-q\" class=\"entry-box\"></label>"
+            "<button id=\"rag-search\" class=\"btn ghost\" type=\"button\">Search</button></div>"
+            "<ul id=\"rag-hits\" class=\"roster\"></ul>"
+            "<p id=\"rag-search-status\" class=\"muted\"></p></section>"
+            f"<div id=\"p-data\" data-character-id=\"{e(character_id)}\" hidden></div>"
+            "<script src=\"/static/profile.js\"></script>")
+    return layout("Character profile", body, user=user, active_tab="characters")
+
+
+
+def persona_profile_page(user, persona_id):
+    """Workstream U (2026-12-10): one persona's own profile page -
+    name, picture (the mask character's avatar), description, and
+    the account-default switch. persona.js fills it."""
+    body = ("<section class=\"card\"><div class=\"row\">"
+            "<span id=\"pp-avatar\"></span>"
+            "<h1 id=\"pp-name\">Persona</h1></div>"
+            "<label>Name<input id=\"pp-name-input\" class=\"entry-box\"></label>"
+            "<label>Description<textarea id=\"pp-desc\" class=\"entry-box\" rows=\"4\"></textarea></label>"
+            "<div class=\"row\">"
+            "<button id=\"pp-save\" class=\"btn\" type=\"button\">Save profile</button>"
+            "<button id=\"pp-default\" class=\"btn ghost\" type=\"button\">Set as account default</button>"
+            "<button id=\"pp-delete\" class=\"btn ghost\" type=\"button\">Delete persona</button></div>"
+            "<h2>Picture</h2>"
+            "<label>Avatar image<input id=\"pp-avatar-file\" type=\"file\" accept=\"image/*\"></label>"
+            "<button id=\"pp-avatar-upload\" class=\"btn ghost\" type=\"button\">Upload picture</button>"
+            "<p id=\"pp-status\" class=\"muted\"></p>"
+            "<p class=\"muted\">Deleting a persona removes the profile; "
+            "its mask character stays in your Characters, untouched.</p></section>"
+            f"<div id=\"pp-data\" data-persona-id=\"{e(persona_id)}\" hidden></div>"
+            "<script src=\"/static/persona.js\"></script>")
+    return layout("Persona profile", body, user=user, active_tab="personas")

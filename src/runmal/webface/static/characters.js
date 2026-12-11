@@ -76,10 +76,20 @@ async function loadRoster() {
     if (card.has_avatar) { const img = el("img"); img.className = "thumb";
       img.alt = ""; img.src = "/webface/characters/" + card.id + "/avatar";
       li.appendChild(img); }
-    li.appendChild(el("b", card.name || card.id));
+    const nameLink = el("a", card.name || card.id, "char-name");
+    nameLink.href = "#";
+    nameLink.title = "Open the last chat with " + (card.name || "this character");
+    nameLink.addEventListener("click", (ev) => { ev.preventDefault(); goChat(card.id).catch((e) => setStatus("Error: " + e.message)); });
+    li.appendChild(nameLink);
     if (card.is_favourite) li.appendChild(el("span", " ★ favourite", "tag"));
     if (card.tags && card.tags.length)
       li.appendChild(el("span", " tags: " + card.tags.join(", "), "muted"));
+    const chatBtn = el("button", "Chat", "btn small"); chatBtn.type = "button";
+    chatBtn.addEventListener("click", () => goChat(card.id).catch((e) => setStatus("Error: " + e.message)));
+    li.appendChild(chatBtn);
+    const profBtn = el("button", "Profile", "btn ghost small"); profBtn.type = "button";
+    profBtn.addEventListener("click", () => { window.location = "/characters/" + card.id; });
+    li.appendChild(profBtn);
     const open = el("button", "Edit", "btn small"); open.type = "button";
     open.addEventListener("click", () => openEditor(card.id));
     li.appendChild(open);
@@ -286,3 +296,18 @@ els.search.addEventListener("input", loadRoster);
 els.tag.addEventListener("change", loadRoster);
 els.fav.addEventListener("change", loadRoster);
 loadTags().then(loadRoster).catch((err) => setStatus(err.message));
+
+
+/* Workstream S (2026-12-10): name-click and the Chat button go to
+   the account's LAST chat with the character; with no chat yet, a
+   fresh chat is opened with them. */
+async function goChat(characterId) {
+  const last = await api("/webface/characters/" + characterId + "/last-chat");
+  if (last.chat_id) { window.location = "/chat#" + last.chat_id; return; }
+  const chat = await api("/webface/chats", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ character_id: characterId }) });
+  window.location = "/chat#" + chat.id;
+}
+if (window.location.hash.startsWith("#edit=")) {
+  const eid = window.location.hash.slice(6);
+  if (eid) openEditor(eid).catch((e) => setStatus("Error: " + e.message));
+}

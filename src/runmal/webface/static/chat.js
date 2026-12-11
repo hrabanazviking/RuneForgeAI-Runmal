@@ -13,7 +13,7 @@ const els = {
   newChat: document.getElementById("new-chat"),
   status: document.getElementById("chat-status"),
 };
-const state = { chatId: null, sending: false, requestId: null };
+const state = { chatId: null, sending: false, requestId: null, characters: {}, chatCharacterId: null, personaName: null };
 
 function setStatus(text) { els.status.textContent = text || ""; }
 
@@ -75,12 +75,28 @@ async function api(path, options) {
   return resp.json();
 }
 
+/* Workstream R (2026-12-10, Volmarr's word): a character's words
+   are labelled with the character's actual name, never the generic
+   role. The engine payload's speaker_name wins when it carries
+   one; otherwise the open chat's character names the reply. The
+   word "Assistant" can only appear when a character is literally
+   named Assistant. Engine roles in stored data are untouched —
+   this maps at render only. */
+function speakerLabel(msg) {
+  if (msg.speaker_name) return msg.speaker_name;
+  if (msg.role === "user" && state.personaName) return state.personaName;
+  if (msg.role === "assistant") {
+    return state.characters[state.chatCharacterId] || "Assistant";
+  }
+  return msg.role || "";
+}
+
 function renderMessage(msg) {
   const div = document.createElement("div");
   div.className = "msg " + (msg.role || "");
   const role = document.createElement("span");
   role.className = "role";
-  role.textContent = msg.role || "";
+  role.textContent = speakerLabel(msg);
   const text = document.createElement("span");
   text.textContent = msg.content || "";
   div.appendChild(role);
@@ -91,7 +107,9 @@ function renderMessage(msg) {
 async function loadCharacters() {
   const chars = await api("/webface/characters");
   els.chars.innerHTML = "";
+  state.characters = {};
   for (const ch of chars) {
+    state.characters[ch.id] = ch.name || ch.id;
     const opt = document.createElement("option");
     opt.value = ch.id;
     opt.textContent = ch.name || ch.id;
@@ -101,14 +119,42 @@ async function loadCharacters() {
   return chars;
 }
 
+/* Workstream V (2026-12-10): delete a chat you own - button in
+   the list and in Chat actions, always behind a confirmation that
+   names the chat, so a stray tap cannot destroy a conversation.
+   The engine deletes the chat and its messages; the face drops
+   its ownership row. Another account's chat id is refused by the
+   same isolation gate as every other road. */
+async function deleteChat(chat) {
+  const title = chat.title || ("Chat " + chat.id.slice(0, 8));
+  if (!window.confirm("Delete '" + title + "' and all its messages? This cannot be undone.")) return;
+  await api("/webface/chats/" + chat.id, { method: "DELETE" });
+  if (state.chatId === chat.id) {
+    state.chatId = null;
+    els.messages.innerHTML = "";
+    setStatus("Deleted '" + title + "'.");
+  } else {
+    setStatus("Deleted '" + title + "'.");
+  }
+  await loadChats();
+  renderModelSelect();
+}
+
 async function loadChats(selectId) {
   const chats = await api("/webface/chats");
   els.chats.innerHTML = "";
   for (const chat of chats) {
     const li = document.createElement("li");
-    li.textContent = chat.title || ("Chat " + chat.id.slice(0, 8));
+    const label = document.createElement("span");
+    label.textContent = chat.title || ("Chat " + chat.id.slice(0, 8));
+    li.appendChild(label);
     if (chat.id === state.chatId) li.className = "active";
     li.addEventListener("click", () => openChat(chat.id));
+    const del = document.createElement("button");
+    del.textContent = "Delete"; del.className = "btn ghost small"; del.type = "button";
+    del.title = "Delete this chat and all its messages";
+    del.addEventListener("click", (ev) => { ev.stopPropagation(); deleteChat(chat).catch((e) => setStatus("Error: " + e.message)); });
+    li.appendChild(del);
     els.chats.appendChild(li);
   }
   if (selectId) await openChat(selectId);
@@ -117,6 +163,12 @@ async function loadChats(selectId) {
 
 async function openChat(chatId) {
   state.chatId = chatId;
+  if (!Object.keys(state.characters).length) await loadCharacters().catch(() => {});
+  try {
+    const chats = await api("/webface/chats");
+    const row = chats.find((c) => c.id === chatId);
+    state.chatCharacterId = row ? (row.character_id || null) : null;
+  } catch (e) { state.chatCharacterId = null; }
   // W-11: the composer draft is PER CHAT.
   if (window.RunmalEntryBox) window.RunmalEntryBox.bindDraft(els.composer, "chat:" + chatId + ":composer");
   else els.composer.setAttribute("data-draft-key", "chat:" + chatId + ":composer");
@@ -260,7 +312,7 @@ function selectedMessage() {
 }
 
 function msgLabel(m) {
-  let label = (m.role || "") + ": " + (m.content || "").slice(0, 80);
+  let label = speakerLabel(m) + ": " + (m.content || "").slice(0, 80);
   const deck = (m.swipes || []).length;
   if (deck > 1) label += " · swipe " + ((m.swipe_id || 0) + 1) + " of " + deck;
   if (m.pinned) label += " · pinned";
@@ -568,25 +620,14 @@ on("m-pin", actPin); on("m-copy", actCopy);
 on("a-regen", () => streamAction("/webface/chats/" + state.chatId + "/regenerate", "Regenerating…"));
 on("a-continue", actContinue); on("a-impersonate", actImpersonate);
 on("a-note", actNote); on("a-search", actSearch); on("a-checkpoints", actCheckpoints);
-
-/* W-04: preset quick-apply + first-run banner. */
-async function loadPresetQuickApply() {
-  const sel = document.getElementById("preset-select");
-  if (!sel) return;
-  const presets = await api("/webface/presets");
-  sel.innerHTML = "";
-  const none = document.createElement("option"); none.value = ""; none.textContent = "No preset (engine defaults)"; sel.appendChild(none);
-  for (const pr of presets) { const o = document.createElement("option"); o.value = pr.id; o.textContent = pr.name; sel.appendChild(o); }
+on("a-delete", async () => {
+  if (!state.chatId) { setStatus("Open a chat first, then delete it."); return; }
   const chats = await api("/webface/chats");
-  const chat = chats.find((c) => c.id === state.chatId);
-  sel.value = chat && chat.preset_id ? chat.preset_id : "";
-}
-async function applyPresetQuick() {
-  if (!state.chatId) { setStatus("Open a chat first, then apply a preset."); return; }
-  const sel = document.getElementById("preset-select");
-  const chat = await api("/webface/chats/" + state.chatId + "/preset", jsonOptions("POST", { preset_id: sel.value || null }));
-  setStatus(chat.preset_id ? "Preset applied to this chat." : "Preset cleared - engine defaults apply.");
-}
+  const row = chats.find((c) => c.id === state.chatId) || { id: state.chatId };
+  await deleteChat(row);
+});
+
+/* First-run banner. */
 async function checkFirstRun() {
   const banner = document.getElementById("firstrun-banner");
   if (!banner) return;
@@ -595,14 +636,9 @@ async function checkFirstRun() {
     banner.hidden = !(s.first_run && !sessionStorage.getItem("firstrun-dismissed"));
   } catch (e) { banner.hidden = true; }
 }
-const _qa = document.getElementById("preset-apply");
-if (_qa) _qa.addEventListener("click", () => applyPresetQuick().catch((e) => setStatus("Error: " + e.message)));
 const _fd = document.getElementById("firstrun-dismiss");
 if (_fd) _fd.addEventListener("click", () => { sessionStorage.setItem("firstrun-dismissed", "1"); document.getElementById("firstrun-banner").hidden = true; });
-const _origOpenChat = openChat;
-openChat = async function (chatId) { await _origOpenChat(chatId); await loadPresetQuickApply().catch(() => {}); };
 checkFirstRun();
-loadPresetQuickApply().catch(() => {});
 if (window.location.hash.length > 1) { loadChats(window.location.hash.slice(1)).catch(() => {}); }
 
 /* W-12: the Model menu — pick which profile answers this chat,
@@ -671,3 +707,65 @@ if (modelEls.makeDefault) modelEls.makeDefault.addEventListener("click", async (
   } catch (e) { setStatus("Error: " + e.message); }
 });
 renderModelSelect();
+
+/* Workstream U (2026-12-10): the Persona menu beside the Model
+   menu. The set is REAL: picking a persona drives the engine's
+   per-chat persona road (the persona's mask character), and the
+   chat re-reads what the engine holds. A chat with no persona of
+   its own wears the account default - attached on open, so what
+   the menu shows is what the engine holds. While a persona is
+   worn, your own messages are bylined with its name. */
+const personaEls = {
+  select: document.getElementById("persona-select"),
+  note: document.getElementById("persona-note"),
+};
+async function loadPersonaPicker() {
+  const sel = personaEls.select;
+  if (!sel) return;
+  sel.innerHTML = "";
+  const none = document.createElement("option");
+  none.value = ""; none.textContent = "No persona";
+  sel.appendChild(none);
+  state.personaName = null;
+  if (!state.chatId) { sel.disabled = true; return; }
+  sel.disabled = false;
+  try {
+    const data = await api("/webface/persona-profiles");
+    for (const p of data.personas || []) {
+      const o = document.createElement("option");
+      o.value = p.id; o.textContent = p.name;
+      sel.appendChild(o);
+    }
+    let view = await api("/webface/chats/" + state.chatId + "/persona-profile");
+    if (!view.persona && data.default_persona_id) {
+      await api("/webface/chats/" + state.chatId + "/persona-profile",
+        jsonOptions("POST", { persona_id: data.default_persona_id }));
+      view = await api("/webface/chats/" + state.chatId + "/persona-profile");
+    }
+    if (view.persona) {
+      sel.value = view.persona.id || "";
+      state.personaName = view.persona.name || null;
+      if (personaEls.note) personaEls.note.textContent =
+        view.via === "default" && !view.persona.id
+          ? "Speaking as " + view.persona.name + "."
+          : "Speaking as " + view.persona.name + " in this chat.";
+    } else if (personaEls.note) {
+      personaEls.note.textContent = "No persona - you speak as yourself.";
+    }
+  } catch (e) { if (personaEls.note) personaEls.note.textContent = ""; }
+}
+if (personaEls.select) personaEls.select.addEventListener("change", async () => {
+  if (!state.chatId) return;
+  const pid = personaEls.select.value || null;
+  try {
+    await api("/webface/chats/" + state.chatId + "/persona-profile", jsonOptions("POST", { persona_id: pid }));
+    await loadPersonaPicker();
+    const messages = await api("/webface/chats/" + state.chatId + "/messages");
+    els.messages.innerHTML = "";
+    for (const msg of messages) els.messages.appendChild(renderMessage(msg));
+    setStatus(pid ? "Persona set for this chat." : "Persona cleared - you speak as yourself.");
+  } catch (e) { setStatus("Error: " + e.message); }
+});
+const _origOpenChatU = openChat;
+openChat = async function (chatId) { await _origOpenChatU(chatId); await loadPersonaPicker().catch(() => {}); };
+loadPersonaPicker().catch(() => {});

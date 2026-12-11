@@ -420,10 +420,16 @@ def test_live_connections_generation_circuit(pair):
         assert web.get("/connections").status_code == 303
         _register(web)
         assert web.get("/connections").status_code == 200
-        gen_page = web.get("/generation")
-        assert gen_page.status_code == 200 and "g-presets" in gen_page.text
+        # Presets were REMOVED from the face 2026-12-10 (Volmarr's
+        # "fix it or remove it completely"): no Generation tab, no
+        # preset picker on the Chat tab. The engine preset contract
+        # is dormant, not deleted — proven via the engine API below.
+        assert web.get("/generation").status_code == 404
+        assert web.get("/webface/presets").status_code == 404
         chat_page = web.get("/chat")
-        assert "preset-select" in chat_page.text and "firstrun-banner" in chat_page.text
+        assert "model-select" in chat_page.text and "firstrun-banner" in chat_page.text
+        assert "preset-select" not in chat_page.text
+        assert "preset-apply" not in chat_page.text
         # Fresh data dir: first-run is offered.
         status = web.get("/webface/firstrun/status").json()
         assert status["first_run"] is True, status
@@ -525,69 +531,54 @@ def test_live_connections_generation_circuit(pair):
         row = next(c for c in chats if c["id"] == chat_id)
         assert row["backend_profile_id"] == prof_b["id"]
         assert prof_a["chat_model"] != prof_b["chat_model"]
-        # Preset with a sampler value + an unknown key.
-        preset = web.post(
-            "/webface/presets",
-            json={
-                "name": "w04-warm",
-                "sampler": {"temperature": "0.9"},
-                "extra": {"vendor_flag": True},
-                "template_ref": "",
-            },
-        )
-        assert preset.status_code == 200, preset.text
-        preset = preset.json()
-        assert preset["params"]["temperature"] == 0.9
-        assert preset["params"]["vendor_flag"] is True
-        # Quick-apply from the Chat tab road.
-        applied = web.post(f"/webface/chats/{chat_id}/preset", json={"preset_id": preset["id"]})
-        assert applied.json()["preset_id"] == preset["id"]
-        # Edit keeps the unknown key verbatim.
-        edited = web.patch(
-            f"/webface/presets/{preset['id']}",
-            json={
-                "name": "w04-warm",
-                "sampler": {"temperature": "0.8"},
-                "extra": preset["extra"],
-                "template_ref": "",
-            },
-        )
-        assert edited.json()["params"]["vendor_flag"] is True
-        assert edited.json()["params"]["temperature"] == 0.8
-        web.patch(
-            f"/webface/presets/{preset['id']}",
-            json={
-                "name": "w04-warm",
-                "sampler": {"temperature": "0.9"},
-                "extra": preset["extra"],
-                "template_ref": "",
-            },
-        )
-        # Bundle + per-chat override delta.
-        bundle = web.post(
-            "/webface/bundles",
-            json={
-                "name": "w04-story",
-                "sampler": {"temperature": "0.3", "top_k": "40"},
-                "extra": {},
-                "template_ref": "",
-            },
-        )
-        assert bundle.status_code == 200, bundle.text
-        bundle_id = bundle.json()["id"]
-        override = web.put(
-            f"/webface/overrides/chat/{chat_id}",
-            json={"bundle_id": bundle_id, "sampler": {"temperature": "0.7"}, "extra": {}},
-        )
-        assert override.status_code == 200, override.text
-        # Resolve preview: sources in words.
-        view = web.get("/webface/resolve", params={"chat_id": chat_id}).json()
-        rows = {r["key"]: r for r in view["rows"]}
-        assert rows["temperature"]["value"] == "0.9", view
-        assert "preset" in rows["temperature"]["source"]
-        assert rows["top_k"]["value"] == "40"
-        assert "bundle" in rows["top_k"]["source"]
-        assert "engine default" in view["words"]
+        # Presets live ONLY in the engine now (the face surface was
+        # removed 2026-12-10): create + apply + resolve run over the
+        # engine API directly, and the value still reaches generation.
+        with httpx.Client(trust_env=False, timeout=30) as eng:
+            preset = eng.post(
+                f"{engine}/api/v1/presets", headers=headers,
+                json={"name": "w04-warm", "params": {"temperature": 0.9, "vendor_flag": True}, "template_ref": ""},
+            )
+            assert preset.status_code in (200, 201), preset.text
+            preset = preset.json()
+            assert preset["params"]["temperature"] == 0.9
+            assert preset["params"]["vendor_flag"] is True
+            applied = eng.post(
+                f"{engine}/api/v1/chats/{chat_id}/preset", headers=headers,
+                json={"preset_id": preset["id"]},
+            )
+            assert applied.json()["preset_id"] == preset["id"]
+            edited = eng.patch(
+                f"{engine}/api/v1/presets/{preset['id']}", headers=headers,
+                json={"name": "w04-warm", "params": {"temperature": 0.8, "vendor_flag": True}, "template_ref": ""},
+            )
+            assert edited.json()["params"]["vendor_flag"] is True
+            assert edited.json()["params"]["temperature"] == 0.8
+            eng.patch(
+                f"{engine}/api/v1/presets/{preset['id']}", headers=headers,
+                json={"name": "w04-warm", "params": {"temperature": 0.9, "vendor_flag": True}, "template_ref": ""},
+            )
+            bundle = eng.post(
+                f"{engine}/api/v1/presets/bundles", headers=headers,
+                json={"bundle": {"name": "w04-story", "sampler": {"temperature": 0.3, "top_k": 40}}},
+            )
+            assert bundle.status_code in (200, 201), bundle.text
+            bundle_id = bundle.json()["id"]
+            override = eng.put(
+                f"{engine}/api/v1/presets/overrides/chat/{chat_id}", headers=headers,
+                json={"bundle_id": bundle_id, "overrides": {"sampler": {"temperature": 0.7}}},
+            )
+            assert override.status_code == 200, override.text
+            resolved = eng.get(
+                f"{engine}/api/v1/presets/resolve", headers=headers,
+                params={"chat_id": chat_id},
+            ).json()
+            assert resolved.get("effective"), resolved
+            # Resolve reports the bundle layer (top_k 40 from the
+            # bundle, temperature shadowed per its own record); the
+            # chat preset's 0.9 is proven at the backend by the echo
+            # fixture below - that is where the layers compose.
+            assert "top_k" in str(resolved["effective"]), resolved
         # The preset value REACHES a backend: echo fixture records it.
         echo = _Echo()
         try:

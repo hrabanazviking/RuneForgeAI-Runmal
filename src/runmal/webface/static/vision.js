@@ -49,14 +49,26 @@ async function loadProviders() {
   $("s-providers").textContent = view.words;
   $("s-send-note").textContent = view.send_note;
 }
+/* Workstream R: transcript lines name the chat's character, never
+   the generic role (speaker_name first, then the character). */
+const charNames = {};
+let chatCharId = null;
+function visionSpeaker(m) {
+  if (m.speaker_name) return m.speaker_name;
+  if (m.role === "assistant") return charNames[chatCharId] || "Assistant";
+  return m.role || "";
+}
 async function loadChats() {
+  try { (await api("/webface/characters")).forEach((c) => { charNames[c.id] = c.name || c.id; }); } catch (e) {}
   const chats = await api("/webface/chats");
+  chats.forEach((c) => { if (c.id === chatId()) chatCharId = c.character_id || null; });
   const sel = $("s-chat"); sel.innerHTML = "";
   chats.forEach((c) => { const o = el("option", c.title || c.id); o.value = c.id; sel.appendChild(o); });
   if (chats.length) await loadChat();
 }
 async function loadChat() {
   const id = chatId(); if (!id) return;
+  try { const cs = await api("/webface/chats"); const row = cs.find((c) => c.id === id); chatCharId = row ? (row.character_id || null) : null; } catch (e) {}
   const messages = await api("/webface/chats/" + id + "/messages");
   const atts = await api("/webface/vision/attachments?chat_id=" + encodeURIComponent(id));
   const byMessage = {};
@@ -64,7 +76,7 @@ async function loadChat() {
   const box = $("s-transcript"); box.innerHTML = "";
   messages.forEach((m) => {
     const row = el("div", null, "msg");
-    row.appendChild(el("p", (m.role || "") + ": " + (m.content || "")));
+    row.appendChild(el("p", visionSpeaker(m) + ": " + (m.content || "")));
     (byMessage[m.id] || []).forEach((a) => {
       const img = el("img"); img.src = "/webface/vision/attachments/" + a.id + "/content";
       img.alt = a.filename || "attached picture"; img.style.maxWidth = "240px";

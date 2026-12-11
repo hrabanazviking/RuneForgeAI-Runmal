@@ -91,6 +91,54 @@ async function groupBlocked(err, groupId) {
   gStatus("Error: " + err.message);
 }
 
+/* W-12 parity: the Model menu for a room — the same picker the
+   single Chat tab carries, with the same words and behaviour. The
+   room's mind is its own chat's pinned profile: the menu renders
+   from the mind the SERVER reports for this room (never from UI
+   memory), its value is the room chat's own pin or the "house
+   default" entry when the room rides the default, and changing it
+   pins (or unpins) the room's chat at once through the same
+   backend-profile road, then the room is re-read. */
+function roomModelRow(mind, g) {
+  const row = el("div", null, "row model-row");
+  const label = el("label", "Model ");
+  const sel = document.createElement("select"); sel.classList.add("entry-box");
+  const def = mind && mind.default_profile;
+  const defOpt = el("option", def ? "House default — " + (def.name || def.id) + " · " + (def.chat_model || def.chat_backend) : "House default (none set)");
+  defOpt.value = ""; sel.appendChild(defOpt);
+  for (const pr of (mind && mind.profiles) || []) {
+    const o = el("option", (pr.name || pr.id) + " · " + (pr.chat_model || pr.chat_backend) + (pr.is_demo ? " (Demo — not a real model)" : ""));
+    o.value = pr.id; sel.appendChild(o);
+  }
+  sel.value = mind && mind.pinned_profile_id ? mind.pinned_profile_id : "";
+  sel.disabled = !(mind && mind.chat_id);
+  label.appendChild(sel); row.appendChild(label);
+  const note = el("span", "", "muted");
+  if (!mind) note.textContent = "";
+  else if (mind.via === "pin") note.textContent = "Pinned to this chat.";
+  else if (mind.via === "default") note.textContent = "This chat rides the house default.";
+  else note.textContent = "No mind connected yet — pick a model above.";
+  const makeDefault = btn(def && sel.value && def.id === sel.value ? "This is the house default" : "Make this the house default", async () => {
+    const pid = sel.value; if (!pid) return;
+    await gapi("/webface/default-profile", jopt("POST", { profile_id: pid }));
+    gStatus("House default set — every chat without its own model now answers through it.");
+    await openRoom(g.id);
+  }, true);
+  makeDefault.disabled = !sel.value || Boolean(def && sel.value && def.id === sel.value);
+  row.appendChild(makeDefault);
+  row.appendChild(note);
+  sel.addEventListener("change", async () => {
+    if (!mind.chat_id) return;
+    const pid = sel.value || null;
+    try {
+      await gapi("/webface/chats/" + mind.chat_id + "/backend-profile", jopt("POST", { profile_id: pid }));
+      gStatus(pid ? "Model pinned to this chat." : "Chat unpinned — it now rides the house default.");
+      await openRoom(g.id);
+    } catch (e) { gStatus("Error: " + e.message); await openRoom(g.id).catch(() => {}); }
+  });
+  return row;
+}
+
 async function openRoom(groupId) {
   gstate.groupId = groupId;
   gstate.group = await gapi("/webface/groups/" + groupId);
@@ -108,6 +156,7 @@ async function renderRoom() {
     const mind = await gapi("/webface/groups/" + g.id + "/mind");
     gstate.mind = mind;
     room.appendChild(el("p", mind.words || "", "mind-line"));
+    room.appendChild(roomModelRow(mind, g));
   } catch (e) { /* the guard still refuses honestly without the line */ }
   room.appendChild(noMindBox);
   gstate.noMindBox = noMindBox;
