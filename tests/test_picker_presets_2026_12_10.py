@@ -151,3 +151,86 @@ def test_character_name_labels_not_assistant():
     vision = (STATIC / "vision.js").read_text()
     assert "visionSpeaker(m)" in vision
     assert '(m.role || "") + ": "' not in vision
+
+
+# ------------------------------------------------ Workstream S
+def test_profile_page_and_roster_navigation():
+    page = templates.character_profile_page(USER, "char-1")
+    assert 'data-character-id="char-1"' in page
+    assert 'id="p-chat"' in page and 'id="rag-files"' in page
+    assert "/static/profile.js" in page
+    js = (STATIC / "characters.js").read_text()
+    assert "goChat" in js and "/last-chat" in js
+    assert "Profile" in js and '"/characters/" + card.id' in js
+    prof = (STATIC / "profile.js").read_text()
+    assert "/rag/files" in prof and "/rag/documents" in prof
+
+
+# ------------------------------------------------ Workstream T
+def test_extract_file_text_formats():
+    from runmal.webface import w06
+    text, kind = w06.extract_file_text(None, "notes.md", b"# Fact\nhello")
+    assert text.startswith("# Fact") and kind == "file-text"
+    text, kind = w06.extract_file_text(None, "data.bin", b"\\x00\\x01")
+    assert text is None and "unsupported" in kind
+    # A real PDF built in-test carries its text out.
+    from pypdf import PdfWriter
+    import io
+    buf = io.BytesIO()
+    w = PdfWriter()
+    w.add_blank_page(200, 200)
+    w.write(buf)
+    text, kind = w06.extract_file_text(None, "blank.pdf", buf.getvalue())
+    assert text is None and "no extractable text" in kind
+    # An image with no answering captioner is a named failure.
+    class _NoProfiles:
+        def request(self, *a, **k):
+            return []
+    text, kind = w06.extract_file_text(_NoProfiles(), "pic.png", b"\\x89PNG")
+    assert text is None and "no multimodal profile" in kind
+
+
+# ------------------------------------------------ Workstream U
+def test_persona_profiles_store(tmp_path):
+    store = Store(tmp_path)
+    user = store.create_user("persona-user", "hash", "human")
+    p1 = store.create_persona(user["id"], "Captain", "bold", "char-a")
+    p2 = store.create_persona(user["id"], "Scholar", "quiet", "char-b")
+    assert [p["name"] for p in store.list_personas(user["id"])] == ["Captain", "Scholar"]
+    assert store.persona_by_character(user["id"], "char-b")["id"] == p2["id"]
+    store.set_default_persona_id(user["id"], p1["id"])
+    assert store.get_default_persona_id(user["id"]) == p1["id"]
+    store.update_persona(user["id"], p2["id"], "Scholar", "very quiet")
+    assert store.get_persona(user["id"], p2["id"])["description"] == "very quiet"
+    assert store.delete_persona(user["id"], p2["id"]) is True
+    assert store.get_persona(user["id"], p2["id"]) is None
+    # Another account cannot see or take the persona.
+    other = store.create_user("intruder", "hash", "human")
+    assert store.get_persona(other["id"], p1["id"]) is None
+    assert store.list_personas(other["id"]) == []
+
+
+def test_persona_picker_in_chat_view():
+    page = templates.chat_page(USER)
+    assert 'id="persona-select"' in page and 'id="model-select"' in page
+    js = (STATIC / "chat.js").read_text()
+    assert "loadPersonaPicker" in js and "persona-profile" in js
+    assert "state.personaName" in js
+    personas_page = templates.personas_page(USER)
+    assert 'id="pu-list"' in personas_page and 'id="pu-default"' in personas_page
+    prof_page = templates.persona_profile_page(USER, "pid-1")
+    assert 'data-persona-id="pid-1"' in prof_page
+
+
+# ------------------------------------------------ Workstream V
+def test_chat_delete_surface(tmp_path):
+    store = Store(tmp_path)
+    user = store.create_user("deleter", "hash", "human")
+    store.claim_chat(user["id"], "chat-x")
+    assert store.chat_owner("chat-x") == user["id"]
+    store.delete_chat_owner("chat-x")
+    assert store.chat_owner("chat-x") is None
+    js = (STATIC / "chat.js").read_text()
+    assert "async function deleteChat" in js
+    assert "window.confirm" in js
+    assert 'id="a-delete"' in templates.chat_page(USER)

@@ -70,3 +70,36 @@ $("pp-clear").addEventListener("click", async () => {
   } catch (e) { $("pp-status").textContent = e.message; }
 });
 loadAll().catch((e) => { $("pn-status").textContent = e.message; });
+
+/* Workstream U (2026-12-10): persona profiles - the account's own
+   records, each backed by a mask character. */
+async function loadPersonaProfiles() {
+  const data = await api("/webface/persona-profiles");
+  const list = $("pu-list"); list.innerHTML = "";
+  for (const p of data.personas || []) {
+    const li = el("li", null, "roster-row");
+    const a = el("a", p.name); a.href = "/personas/" + p.id; li.appendChild(a);
+    if (data.default_persona_id === p.id) li.appendChild(el("span", " - account default", "tag"));
+    if (p.description) li.appendChild(el("span", " - " + p.description, "muted"));
+    list.appendChild(li);
+  }
+  if (!(data.personas || []).length) list.appendChild(el("li", "No personas yet - create your first below.", "muted"));
+  const sel = $("pu-default"); sel.innerHTML = "";
+  const none = el("option", "No default"); none.value = ""; sel.appendChild(none);
+  for (const p of data.personas || []) { const o = el("option", p.name); o.value = p.id; if (data.default_persona_id === p.id) o.selected = true; sel.appendChild(o); }
+}
+$("pu-create").addEventListener("click", async () => {
+  try {
+    const p = await api("/webface/persona-profiles", jsonOpts("POST", { name: $("pu-name").value, description: $("pu-desc").value }));
+    $("pu-status").textContent = "Persona created: " + p.name + ". Open its profile to add a picture.";
+    await loadPersonaProfiles();
+  } catch (e) { $("pu-status").textContent = e.message; }
+});
+$("pu-set-default").addEventListener("click", async () => {
+  try {
+    await api("/webface/persona-profiles/default", jsonOpts("PUT", { persona_id: $("pu-default").value || null }));
+    $("pu-status").textContent = "Account default saved - new chats speak as it.";
+    await loadPersonaProfiles();
+  } catch (e) { $("pu-status").textContent = e.message; }
+});
+loadPersonaProfiles().catch((e) => { const s = $("pu-status"); if (s) s.textContent = e.message; });

@@ -14,6 +14,7 @@ from __future__ import annotations
 import sqlite3
 import threading
 import time
+import uuid
 from pathlib import Path
 
 from .security import digest, new_secret
@@ -56,6 +57,18 @@ CREATE TABLE IF NOT EXISTS drafts (
     text TEXT NOT NULL,
     updated_at REAL NOT NULL,
     PRIMARY KEY (user_id, draft_key)
+);
+CREATE TABLE IF NOT EXISTS personas (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    character_id TEXT NOT NULL,
+    created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS account_defaults (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    persona_id TEXT
 );
 CREATE TABLE IF NOT EXISTS chat_owners (
     chat_id TEXT PRIMARY KEY,
@@ -301,12 +314,89 @@ class Store:
             (str(character_id),)).fetchone()
         return int(row[0]) if row else None
 
+    # -- persona profiles (Workstream U, 2026-12-10) -----------
+    # A persona profile is the account's own record; its mask is
+    # an engine character (claimed by the same account), so setting
+    # a persona drives the engine's real per-chat persona road.
+    def create_persona(self, user_id: int, name: str, description: str,
+                       character_id: str) -> dict:
+        pid = uuid.uuid4().hex
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO personas (id, user_id, name, description,"
+                " character_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (pid, int(user_id), name, description,
+                 str(character_id), time.time()))
+            self.db.commit()
+        return self.get_persona(user_id, pid)
+
+    def get_persona(self, user_id: int, persona_id: str):
+        row = self.db.execute(
+            "SELECT id, user_id, name, description, character_id"
+            " FROM personas WHERE id = ? AND user_id = ?",
+            (str(persona_id), int(user_id))).fetchone()
+        return dict(row) if row else None
+
+    def list_personas(self, user_id: int) -> list:
+        rows = self.db.execute(
+            "SELECT id, user_id, name, description, character_id"
+            " FROM personas WHERE user_id = ? ORDER BY created_at",
+            (int(user_id),)).fetchall()
+        return [dict(r) for r in rows]
+
+    def persona_by_character(self, user_id: int, character_id: str):
+        row = self.db.execute(
+            "SELECT id, user_id, name, description, character_id"
+            " FROM personas WHERE user_id = ? AND character_id = ?",
+            (int(user_id), str(character_id))).fetchone()
+        return dict(row) if row else None
+
+    def update_persona(self, user_id: int, persona_id: str, name: str,
+                       description: str):
+        with self._lock:
+            self.db.execute(
+                "UPDATE personas SET name = ?, description = ?"
+                " WHERE id = ? AND user_id = ?",
+                (name, description, str(persona_id), int(user_id)))
+            self.db.commit()
+        return self.get_persona(user_id, persona_id)
+
+    def delete_persona(self, user_id: int, persona_id: str) -> bool:
+        with self._lock:
+            cur = self.db.execute(
+                "DELETE FROM personas WHERE id = ? AND user_id = ?",
+                (str(persona_id), int(user_id)))
+            self.db.commit()
+        return cur.rowcount > 0
+
+    def get_default_persona_id(self, user_id: int):
+        row = self.db.execute(
+            "SELECT persona_id FROM account_defaults WHERE user_id = ?",
+            (int(user_id),)).fetchone()
+        return row[0] if row and row[0] else None
+
+    def set_default_persona_id(self, user_id: int, persona_id) -> None:
+        with self._lock:
+            self.db.execute(
+                "INSERT INTO account_defaults (user_id, persona_id)"
+                " VALUES (?, ?) ON CONFLICT(user_id) DO UPDATE SET"
+                " persona_id = excluded.persona_id",
+                (int(user_id), persona_id))
+            self.db.commit()
+
     def claim_chat(self, user_id: int, chat_id: str) -> None:
         with self._lock:
             self.db.execute(
                 "INSERT OR IGNORE INTO chat_owners"
                 " (chat_id, user_id, claimed_at) VALUES (?, ?, ?)",
                 (str(chat_id), int(user_id), time.time()))
+            self.db.commit()
+
+    def delete_chat_owner(self, chat_id: str) -> None:
+        with self._lock:
+            self.db.execute(
+                "DELETE FROM chat_owners WHERE chat_id = ?",
+                (str(chat_id),))
             self.db.commit()
 
     def chat_owner(self, chat_id: str):

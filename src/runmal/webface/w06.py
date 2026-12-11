@@ -668,3 +668,116 @@ def editor_model() -> dict:
                           "json": json.dumps([] if kind == "list" else {})}
                          for k, label, kind in STRUCTURED_SECTIONS],
             "carried": carried_words(empty)}
+
+
+# ------------------------------------------------- Workstream T (2026-12-10)
+# Bulk file ingestion for a character's RAG library. Files arrive
+# through the face; text is extracted HERE with local tooling only
+# (stdlib + pypdf), then the engine's own rag/documents road stores
+# and indexes it - the same contract the paste road uses. A file
+# whose text cannot be extracted is reported as failed for that
+# file, never silently "accepted". Images go through the house
+# multimodal profile (house-gemma-26b) for a real caption; when no
+# such profile answers, the file is reported unsupported - named,
+# not papered over.
+import base64 as _base64
+import io as _io
+import zipfile as _zipfile
+
+_TEXT_EXTS = {".txt", ".md", ".markdown", ".json", ".csv", ".log",
+              ".rst", ".yaml", ".yml", ".toml", ".ini", ".py", ".js",
+              ".html", ".htm", ".xml"}
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+
+
+def extract_file_text(engine, filename: str, data: bytes):
+    """-> (text, source_kind) or (None, reason)."""
+    import os
+    ext = os.path.splitext(filename or "")[1].lower()
+    if ext in _TEXT_EXTS or not ext:
+        try:
+            return data.decode("utf-8"), "file-text"
+        except UnicodeDecodeError:
+            return None, "not UTF-8 text"
+    if ext == ".pdf":
+        try:
+            from pypdf import PdfReader
+            reader = PdfReader(_io.BytesIO(data))
+            text = "\n".join((pg.extract_text() or "") for pg in reader.pages)
+            return (text, "file-pdf") if text.strip() else (None, "PDF carried no extractable text")
+        except Exception as exc:  # unreadable PDF: say so
+            return None, f"PDF unreadable ({exc})"
+    if ext == ".docx":
+        try:
+            with _zipfile.ZipFile(_io.BytesIO(data)) as zf:
+                xml = zf.read("word/document.xml").decode("utf-8")
+            import re as _re
+            text = _re.sub(r"<[^>]+>", " ", xml)
+            return (text, "file-docx") if text.strip() else (None, "DOCX carried no text")
+        except Exception as exc:
+            return None, f"DOCX unreadable ({exc})"
+    if ext in _IMAGE_EXTS:
+        caption = caption_image(engine, data, ext)
+        if caption:
+            return caption, "image-caption"
+        return None, ("no multimodal profile answered to caption this "
+                      "image (house-gemma-26b is the wired captioner)")
+    return None, f"unsupported file type '{ext or '(none)'}'"
+
+
+def caption_image(engine, data: bytes, ext: str):
+    """Ask the house multimodal profile to describe an image, in
+    words a library can hold. Returns the caption text or None."""
+    try:
+        profiles = engine.request("GET", "/api/v1/backend-profiles")
+    except Exception:
+        return None
+    target = None
+    for row in profiles if isinstance(profiles, list) else []:
+        if isinstance(row, dict) and "gemma-4-26B" in str(row.get("chat_model") or ""):
+            target = row
+            break
+    if not target:
+        return None
+    base = str((target.get("config") or {}).get("base_url") or "").rstrip("/")
+    if not base:
+        return None
+    mime = {"png": "image/png", "jpg": "image/jpeg", "jpeg": "image/jpeg",
+            "webp": "image/webp", "gif": "image/gif"}[ext.lstrip(".")]
+    uri = f"data:{mime};base64," + _base64.b64encode(data).decode("ascii")
+    payload = {
+        "model": target.get("chat_model"),
+        "messages": [{"role": "user", "content": [
+            {"type": "text", "text": ("Describe this image in detail for a "
+             "knowledge library: every object, place, person, colour, "
+             "and any text visible, stated plainly as facts.")},
+            {"type": "image_url", "image_url": {"url": uri}}]}],
+        "max_tokens": 400,
+    }
+    try:
+        import httpx
+        resp = httpx.post(base + "/chat/completions", json=payload,
+                          timeout=120, trust_env=False)
+        if resp.status_code != 200:
+            return None
+        text = resp.json()["choices"][0]["message"]["content"]
+        return str(text).strip() or None
+    except Exception:
+        return None
+
+
+def rag_ingest_file(engine, character_id: str, filename: str, data: bytes) -> dict:
+    text, kind_or_reason = extract_file_text(engine, filename, data)
+    if text is None:
+        return {"name": filename, "ok": False, "error": kind_or_reason}
+    if not text.strip():
+        return {"name": filename, "ok": False, "error": "file carried no text"}
+    record = engine.request(
+        "POST", f"/api/v1/characters/{character_id}/rag/documents",
+        json_body={"text": text, "title": filename,
+                   "source_kind": kind_or_reason, "pinned": False})
+    record = record if isinstance(record, dict) else {}
+    return {"name": filename, "ok": True, "kind": kind_or_reason,
+            "document_id": record.get("id"),
+            "chunk_count": record.get("chunk_count"),
+            "bytes": len(data)}

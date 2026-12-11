@@ -244,9 +244,9 @@ def make_handler(app: WebfaceApp):
                     return self._redirect("/chat")
                 return self._html(200, templates.register_page())
             if path in ("/static/webface.css", "/static/chat.js",
-                    "/static/characters.js", "/static/library.js",
+                    "/static/characters.js", "/static/profile.js", "/static/library.js",
                     "/static/groups.js", "/static/connections.js",
-                    "/static/personas.js", "/static/lorebooks.js",
+                    "/static/personas.js", "/static/persona.js", "/static/lorebooks.js",
                     "/static/memory.js", "/static/scenarios.js",
                     "/static/inspector.js", "/static/tools.js",
                     "/static/voice.js", "/static/vision.js",
@@ -270,11 +270,31 @@ def make_handler(app: WebfaceApp):
                 if user is not None:
                     return self._html(200, templates.characters_page(user))
                 return
+            pmatch = re.fullmatch(r"/characters/([^/]+)", path)
+            if pmatch:
+                user = self._require_user_page()
+                if user is not None:
+                    if not _owns(app, user, "character", pmatch.group(1)):
+                        return self._html(404, templates.layout(
+                            "Not found", "<section class=\"card\"><h1>Not found</h1></section>", user=user))
+                    return self._html(200, templates.character_profile_page(
+                        user, pmatch.group(1)))
+                return
             if path == "/connections":
                 user = self._require_user_page()
                 if user is not None:
                     return self._html(200, templates.connections_page(user))
                 return
+                return
+            pmat = re.fullmatch(r"/personas/([^/]+)", path)
+            if pmat:
+                user = self._require_user_page()
+                if user is not None:
+                    if app.store.get_persona(user["id"], pmat.group(1)) is None:
+                        return self._html(404, templates.layout(
+                            "Not found", "<section class=\"card\"><h1>Not found</h1></section>", user=user))
+                    return self._html(200, templates.persona_profile_page(
+                        user, pmat.group(1)))
                 return
             if path == "/personas":
                 user = self._require_user_page()
@@ -403,6 +423,15 @@ def make_handler(app: WebfaceApp):
                     return self._json(200, _visible_characters(app, user))
                 if path == "/webface/chats":
                     return self._json(200, _visible_chats(app, user))
+                match = re.fullmatch(r"/webface/characters/([^/]+)/last-chat", path)
+                if match:
+                    mine = [c for c in _visible_chats(app, user)
+                            if c.get("character_id") == match.group(1)]
+                    mine.sort(key=lambda c: str(c.get("created_at") or ""),
+                              reverse=True)
+                    return self._json(200, {
+                        "chat_id": mine[0]["id"] if mine else None,
+                        "title": mine[0].get("title") if mine else None})
                 match = re.fullmatch(r"/webface/chats/([^/]+)/messages", path)
                 if match:
                     return self._json(
@@ -537,6 +566,34 @@ def make_handler(app: WebfaceApp):
                         "default_model": o.default_model}
                         for o in w04.BACKEND_OPTIONS]
                     return self._json(200, options)
+                if path == "/webface/persona-profiles":
+                    return self._json(200, {
+                        "personas": app.store.list_personas(user["id"]),
+                        "default_persona_id":
+                            app.store.get_default_persona_id(user["id"])})
+                match = re.fullmatch(
+                    r"/webface/chats/([^/]+)/persona-profile", path)
+                if match:
+                    view = w05.persona_view(app.engine, match.group(1))
+                    persona = None
+                    via = ""
+                    eng = view.get("persona") if isinstance(view, dict) else None
+                    if isinstance(eng, dict) and eng.get("character_id"):
+                        persona = app.store.persona_by_character(
+                            user["id"], str(eng["character_id"]))
+                        via = "chat" if persona else ""
+                        if persona is None:
+                            persona = {"id": None, "name": eng.get("name"),
+                                       "character_id": eng["character_id"]}
+                            via = "chat"
+                    if persona is None:
+                        dp = app.store.get_default_persona_id(user["id"])
+                        if dp:
+                            persona = app.store.get_persona(user["id"], dp)
+                            via = "default" if persona else ""
+                    return self._json(200, {
+                        "persona": persona, "via": via,
+                        "engine_persona": eng})
                 if path == "/webface/persona/user-name":
                     return self._json(200, w05.user_name_state(app.engine))
                 match = re.fullmatch(
@@ -764,7 +821,7 @@ def make_handler(app: WebfaceApp):
             # request parsed as garbage). Multipart roads read
             # their own body via _multipart().
             if not (path.endswith("/imports") or path.endswith("/import") or "/avatar" in path
-                    or path.endswith("/assets")
+                    or path.endswith("/assets") or path.endswith("/rag/files")
                     or path.endswith("/vision/attachments")):
                 self._json_body()
             user = self._require_user_api()
@@ -773,6 +830,14 @@ def make_handler(app: WebfaceApp):
             if _gate_denied(app, user, path):
                 return self._json(404, {"error": "not found"})
             try:
+                # ---- Workstream V: whole-chat delete ----
+                match = re.fullmatch(r"/webface/chats/([^/]+)", path)
+                if match and method == "DELETE":
+                    gone = app.engine.request(
+                        "DELETE", f"/api/v1/chats/{match.group(1)}")
+                    app.store.delete_chat_owner(match.group(1))
+                    return self._json(200, gone if isinstance(gone, dict)
+                                      else {"deleted": True})
                 # ---- W-03 chat actions ----
                 match = re.fullmatch(
                     r"/webface/chats/([^/]+)/messages/([^/]+)", path)
@@ -1104,6 +1169,70 @@ def make_handler(app: WebfaceApp):
                     return self._json(200,
                         app.engine.request("DELETE",
                             "/api/v1/backend-profiles/default"))
+                # ---- Workstream U persona profiles ----
+                if method == "POST" and path == "/webface/persona-profiles":
+                    body = self._json_body()
+                    name = str(body.get("name") or "").strip()
+                    if not name:
+                        return self._json(422, {"error": "the persona needs a name"})
+                    desc = str(body.get("description") or "")
+                    mask = w02.create_character(app.engine, {
+                        "name": name, "description": desc,
+                        "personality": desc})
+                    if isinstance(mask, dict) and mask.get("id"):
+                        app.store.claim_character(user["id"], str(mask["id"]))
+                    persona = app.store.create_persona(
+                        user["id"], name, desc, str(mask.get("id") or ""))
+                    return self._json(201, persona)
+                if method == "PUT" and path == "/webface/persona-profiles/default":
+                    body = self._json_body()
+                    pid = body.get("persona_id")
+                    if pid and app.store.get_persona(user["id"], str(pid)) is None:
+                        return self._json(404, {"error": "not found"})
+                    app.store.set_default_persona_id(
+                        user["id"], str(pid) if pid else None)
+                    return self._json(200, {
+                        "default_persona_id":
+                            app.store.get_default_persona_id(user["id"])})
+                match = re.fullmatch(r"/webface/persona-profiles/([^/]+)", path)
+                if match and method == "PATCH":
+                    body = self._json_body()
+                    persona = app.store.get_persona(user["id"], match.group(1))
+                    if persona is None:
+                        return self._json(404, {"error": "not found"})
+                    name = str(body.get("name") or persona["name"]).strip()
+                    desc = str(body.get("description")
+                               if body.get("description") is not None
+                               else persona["description"])
+                    updated = app.store.update_persona(
+                        user["id"], match.group(1), name, desc)
+                    try:
+                        w02.save_character(app.engine, persona["character_id"],
+                                           {"name": name, "description": desc,
+                                            "personality": desc})
+                    except EngineError:
+                        pass
+                    return self._json(200, updated)
+                if match and method == "DELETE":
+                    gone = app.store.delete_persona(user["id"], match.group(1))
+                    if not gone:
+                        return self._json(404, {"error": "not found"})
+                    if app.store.get_default_persona_id(user["id"]) == match.group(1):
+                        app.store.set_default_persona_id(user["id"], None)
+                    return self._json(200, {"deleted": True})
+                match = re.fullmatch(
+                    r"/webface/chats/([^/]+)/persona-profile", path)
+                if match and method == "POST":
+                    body = self._json_body()
+                    pid = body.get("persona_id")
+                    if not pid:
+                        return self._json(200, w05.set_persona(
+                            app.engine, match.group(1), None))
+                    persona = app.store.get_persona(user["id"], str(pid))
+                    if persona is None:
+                        return self._json(404, {"error": "not found"})
+                    return self._json(200, w05.set_persona(
+                        app.engine, match.group(1), persona["character_id"]))
                 # ---- W-05 personas ----
                 if method == "PUT" and path == "/webface/persona/user-name":
                     body = self._json_body()
@@ -1127,6 +1256,16 @@ def make_handler(app: WebfaceApp):
                 if match and method == "POST":
                     return self._json(201, w06.rag_ingest(
                         app.engine, match.group(1), self._json_body()))
+                match = re.fullmatch(
+                    r"/webface/characters/([^/]+)/rag/files", path)
+                if match and method == "POST":
+                    _fields, files = self._multipart()
+                    if not files:
+                        return self._json(422, {"error": "pick at least one file"})
+                    results = [w06.rag_ingest_file(
+                        app.engine, match.group(1), name, data)
+                        for _f, name, data in files]
+                    return self._json(200, {"results": results})
                 match = re.fullmatch(
                     r"/webface/characters/([^/]+)/rag/documents/([^/]+)", path)
                 if match and method == "DELETE":
@@ -1842,6 +1981,15 @@ def make_handler(app: WebfaceApp):
                         pass
             if isinstance(chat, dict) and chat.get("id"):
                 app.store.claim_chat(user["id"], str(chat["id"]))
+                dp = app.store.get_default_persona_id(user["id"])
+                if dp:
+                    persona = app.store.get_persona(user["id"], dp)
+                    if persona:
+                        try:
+                            w05.set_persona(app.engine, str(chat["id"]),
+                                            persona["character_id"])
+                        except EngineError:
+                            pass
             return self._json(200, chat)
 
         def _cancel(self, chat_id):

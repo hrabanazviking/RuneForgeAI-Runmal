@@ -13,7 +13,7 @@ const els = {
   newChat: document.getElementById("new-chat"),
   status: document.getElementById("chat-status"),
 };
-const state = { chatId: null, sending: false, requestId: null, characters: {}, chatCharacterId: null };
+const state = { chatId: null, sending: false, requestId: null, characters: {}, chatCharacterId: null, personaName: null };
 
 function setStatus(text) { els.status.textContent = text || ""; }
 
@@ -84,6 +84,7 @@ async function api(path, options) {
    this maps at render only. */
 function speakerLabel(msg) {
   if (msg.speaker_name) return msg.speaker_name;
+  if (msg.role === "user" && state.personaName) return state.personaName;
   if (msg.role === "assistant") {
     return state.characters[state.chatCharacterId] || "Assistant";
   }
@@ -118,14 +119,42 @@ async function loadCharacters() {
   return chars;
 }
 
+/* Workstream V (2026-12-10): delete a chat you own - button in
+   the list and in Chat actions, always behind a confirmation that
+   names the chat, so a stray tap cannot destroy a conversation.
+   The engine deletes the chat and its messages; the face drops
+   its ownership row. Another account's chat id is refused by the
+   same isolation gate as every other road. */
+async function deleteChat(chat) {
+  const title = chat.title || ("Chat " + chat.id.slice(0, 8));
+  if (!window.confirm("Delete '" + title + "' and all its messages? This cannot be undone.")) return;
+  await api("/webface/chats/" + chat.id, { method: "DELETE" });
+  if (state.chatId === chat.id) {
+    state.chatId = null;
+    els.messages.innerHTML = "";
+    setStatus("Deleted '" + title + "'.");
+  } else {
+    setStatus("Deleted '" + title + "'.");
+  }
+  await loadChats();
+  renderModelSelect();
+}
+
 async function loadChats(selectId) {
   const chats = await api("/webface/chats");
   els.chats.innerHTML = "";
   for (const chat of chats) {
     const li = document.createElement("li");
-    li.textContent = chat.title || ("Chat " + chat.id.slice(0, 8));
+    const label = document.createElement("span");
+    label.textContent = chat.title || ("Chat " + chat.id.slice(0, 8));
+    li.appendChild(label);
     if (chat.id === state.chatId) li.className = "active";
     li.addEventListener("click", () => openChat(chat.id));
+    const del = document.createElement("button");
+    del.textContent = "Delete"; del.className = "btn ghost small"; del.type = "button";
+    del.title = "Delete this chat and all its messages";
+    del.addEventListener("click", (ev) => { ev.stopPropagation(); deleteChat(chat).catch((e) => setStatus("Error: " + e.message)); });
+    li.appendChild(del);
     els.chats.appendChild(li);
   }
   if (selectId) await openChat(selectId);
@@ -591,6 +620,12 @@ on("m-pin", actPin); on("m-copy", actCopy);
 on("a-regen", () => streamAction("/webface/chats/" + state.chatId + "/regenerate", "Regenerating…"));
 on("a-continue", actContinue); on("a-impersonate", actImpersonate);
 on("a-note", actNote); on("a-search", actSearch); on("a-checkpoints", actCheckpoints);
+on("a-delete", async () => {
+  if (!state.chatId) { setStatus("Open a chat first, then delete it."); return; }
+  const chats = await api("/webface/chats");
+  const row = chats.find((c) => c.id === state.chatId) || { id: state.chatId };
+  await deleteChat(row);
+});
 
 /* First-run banner. */
 async function checkFirstRun() {
@@ -672,3 +707,65 @@ if (modelEls.makeDefault) modelEls.makeDefault.addEventListener("click", async (
   } catch (e) { setStatus("Error: " + e.message); }
 });
 renderModelSelect();
+
+/* Workstream U (2026-12-10): the Persona menu beside the Model
+   menu. The set is REAL: picking a persona drives the engine's
+   per-chat persona road (the persona's mask character), and the
+   chat re-reads what the engine holds. A chat with no persona of
+   its own wears the account default - attached on open, so what
+   the menu shows is what the engine holds. While a persona is
+   worn, your own messages are bylined with its name. */
+const personaEls = {
+  select: document.getElementById("persona-select"),
+  note: document.getElementById("persona-note"),
+};
+async function loadPersonaPicker() {
+  const sel = personaEls.select;
+  if (!sel) return;
+  sel.innerHTML = "";
+  const none = document.createElement("option");
+  none.value = ""; none.textContent = "No persona";
+  sel.appendChild(none);
+  state.personaName = null;
+  if (!state.chatId) { sel.disabled = true; return; }
+  sel.disabled = false;
+  try {
+    const data = await api("/webface/persona-profiles");
+    for (const p of data.personas || []) {
+      const o = document.createElement("option");
+      o.value = p.id; o.textContent = p.name;
+      sel.appendChild(o);
+    }
+    let view = await api("/webface/chats/" + state.chatId + "/persona-profile");
+    if (!view.persona && data.default_persona_id) {
+      await api("/webface/chats/" + state.chatId + "/persona-profile",
+        jsonOptions("POST", { persona_id: data.default_persona_id }));
+      view = await api("/webface/chats/" + state.chatId + "/persona-profile");
+    }
+    if (view.persona) {
+      sel.value = view.persona.id || "";
+      state.personaName = view.persona.name || null;
+      if (personaEls.note) personaEls.note.textContent =
+        view.via === "default" && !view.persona.id
+          ? "Speaking as " + view.persona.name + "."
+          : "Speaking as " + view.persona.name + " in this chat.";
+    } else if (personaEls.note) {
+      personaEls.note.textContent = "No persona - you speak as yourself.";
+    }
+  } catch (e) { if (personaEls.note) personaEls.note.textContent = ""; }
+}
+if (personaEls.select) personaEls.select.addEventListener("change", async () => {
+  if (!state.chatId) return;
+  const pid = personaEls.select.value || null;
+  try {
+    await api("/webface/chats/" + state.chatId + "/persona-profile", jsonOptions("POST", { persona_id: pid }));
+    await loadPersonaPicker();
+    const messages = await api("/webface/chats/" + state.chatId + "/messages");
+    els.messages.innerHTML = "";
+    for (const msg of messages) els.messages.appendChild(renderMessage(msg));
+    setStatus(pid ? "Persona set for this chat." : "Persona cleared - you speak as yourself.");
+  } catch (e) { setStatus("Error: " + e.message); }
+});
+const _origOpenChatU = openChat;
+openChat = async function (chatId) { await _origOpenChatU(chatId); await loadPersonaPicker().catch(() => {}); };
+loadPersonaPicker().catch(() => {});

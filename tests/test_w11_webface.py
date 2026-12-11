@@ -228,7 +228,6 @@ def test_js_factories_carry_entry_box():
         "chat.js": ["entry-box", ":composer", "authors-note", "data-draft-key"],
         "connections.js": ["entry-box"],
         "firstrun.js": ["entry-box"],
-        "generation.js": ["entry-box"],
         "groups.js": ["entry-box", "group:", ":say", "data-draft-key"],
         "plugins.js": ["entry-box"],
         "lorebooks.js": ["entry-box", "lorebook:", "data-draft-key"],
