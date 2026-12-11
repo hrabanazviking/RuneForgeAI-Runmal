@@ -66,7 +66,7 @@ presentation / roster / census only), so faces is never a
 key in the results: an absent source is the honest answer.
 Each hub hit carries a jump to the tab that owns its kind
 (a lorebook pack to Lorebooks, a scenario pack to
-Scenarios, a preset bundle to Generation, a prompt pack to
+Scenarios, a preset bundle to Library, a prompt pack to
 Library); a workspace hit jumps to its chat.
 
 BRIDGE - the desktop Bridge dialog's surface (bridge/
@@ -899,7 +899,7 @@ SOURCES = ("hub", "workspaces")
 _HUB_JUMPS = {
     "lorebook_pack": ("lorebooks", "Open the Lorebooks tab"),
     "scenario_pack": ("scenarios", "Open the Scenarios tab"),
-    "preset_bundle": ("generation", "Open the Generation tab"),
+    "preset_bundle": ("library", "Open the Library tab"),
     "prompt_pack": ("library", "Open the Library tab"),
 }
 

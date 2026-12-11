@@ -57,6 +57,21 @@ CREATE TABLE IF NOT EXISTS drafts (
     updated_at REAL NOT NULL,
     PRIMARY KEY (user_id, draft_key)
 );
+CREATE TABLE IF NOT EXISTS chat_owners (
+    chat_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    claimed_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS group_owners (
+    group_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    claimed_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS character_owners (
+    character_id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    claimed_at REAL NOT NULL
+);
 CREATE TABLE IF NOT EXISTS agent_tokens (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL REFERENCES users(id),
@@ -267,6 +282,52 @@ class Store:
                 "DELETE FROM recovery_attempts WHERE username = ?"
                 " COLLATE NOCASE", (username,))
             self.db.commit()
+
+    # -- character ownership (Workstream Q, 2026-12-10) --------
+    # The engine holds one shared character estate behind its
+    # single credential; the FACE records which account each
+    # character belongs to, so an account sees only its own.
+    def claim_character(self, user_id: int, character_id: str) -> None:
+        with self._lock:
+            self.db.execute(
+                "INSERT OR IGNORE INTO character_owners"
+                " (character_id, user_id, claimed_at) VALUES (?, ?, ?)",
+                (str(character_id), int(user_id), time.time()))
+            self.db.commit()
+
+    def character_owner(self, character_id: str):
+        row = self.db.execute(
+            "SELECT user_id FROM character_owners WHERE character_id = ?",
+            (str(character_id),)).fetchone()
+        return int(row[0]) if row else None
+
+    def claim_chat(self, user_id: int, chat_id: str) -> None:
+        with self._lock:
+            self.db.execute(
+                "INSERT OR IGNORE INTO chat_owners"
+                " (chat_id, user_id, claimed_at) VALUES (?, ?, ?)",
+                (str(chat_id), int(user_id), time.time()))
+            self.db.commit()
+
+    def chat_owner(self, chat_id: str):
+        row = self.db.execute(
+            "SELECT user_id FROM chat_owners WHERE chat_id = ?",
+            (str(chat_id),)).fetchone()
+        return int(row[0]) if row else None
+
+    def claim_group(self, user_id: int, group_id: str) -> None:
+        with self._lock:
+            self.db.execute(
+                "INSERT OR IGNORE INTO group_owners"
+                " (group_id, user_id, claimed_at) VALUES (?, ?, ?)",
+                (str(group_id), int(user_id), time.time()))
+            self.db.commit()
+
+    def group_owner(self, group_id: str):
+        row = self.db.execute(
+            "SELECT user_id FROM group_owners WHERE group_id = ?",
+            (str(group_id),)).fetchone()
+        return int(row[0]) if row else None
 
     def create_agent_token(self, user_id: int, name: str) -> tuple:
         """Mint an agent API token; returns (row view, PLAINTEXT

@@ -18,7 +18,6 @@ TABS: list[tuple[str, str, str | None]] = [
     ("personas", "Personas", None),
     ("lorebooks", "Lorebooks", None),
     ("connections", "Connections", None),
-    ("generation", "Generation", None),
     ("memory", "Memory", None),
     ("scenarios", "Scenarios", None),
     ("inspector", "Inspector", None),
@@ -271,9 +270,6 @@ def chat_page(user):
             "First-Run Setup</a> - connect a mind and meet someone. <button "
             "id=\"firstrun-dismiss\" class=\"btn ghost small\" "
             "type=\"button\">Dismiss</button></p></div>"
-            "<label>Preset for the open chat<select id=\"preset-select\" class=\"entry-box\">"
-            "</select></label>"
-            "<button id=\"preset-apply\" class=\"btn ghost\" type=\"button\">Apply preset</button>"
             "<button id=\"new-chat\" class=\"btn\" type=\"button\">"
             "New chat</button>"
             "<ul id=\"chat-list\" class=\"chat-list\"></ul>"
@@ -390,7 +386,6 @@ def library_page(user):
             "<option value=\"\">All kinds</option>"
             "<option value=\"lorebook_pack\">Lorebook packs</option>"
             "<option value=\"scenario_pack\">Scenario packs</option>"
-            "<option value=\"preset_bundle\">Preset bundles</option>"
             "<option value=\"prompt_pack\">Prompt packs</option>"
             "</select></label>"
             "<label>Chat workspace<select id=\"ls-chat\" class=\"entry-box\">"
@@ -429,34 +424,6 @@ def connections_page(user):
             "<p id=\"pin-status\" class=\"muted\"></p></section>"
             "<script src=\"/static/connections.js\"></script>")
     return layout("Connections", body, user=user, active_tab="connections")
-
-
-def generation_page(user):
-    body = ("<section class=\"card\"><h1>Generation</h1>"
-            "<h2>Presets</h2><ul id=\"g-presets\" class=\"roster\"></ul>"
-            "<p id=\"g-status\" class=\"muted\"></p></section>"
-            "<section class=\"card\" id=\"g-editor\" hidden></section>"
-            "<section class=\"card\"><h2>Bundles</h2>"
-            "<ul id=\"g-bundles\" class=\"roster\"></ul></section>"
-            "<section class=\"card\" id=\"g-bundle-editor\" hidden></section>"
-            "<section class=\"card\"><h2>Per-chat override</h2>"
-            "<div class=\"row\"><label>Chat<select id=\"ov-chat\" class=\"entry-box\"></select>"
-            "</label>"
-            "<label>Bundle<select id=\"ov-bundle\" class=\"entry-box\"></select></label></div>"
-            "<div id=\"ov-form\"></div>"
-            "<div class=\"row\"><button id=\"ov-save\" class=\"btn\" type=\"button\">Save "
-            "override</button>"
-            "<button id=\"ov-delete\" class=\"btn ghost\" type=\"button\">Delete "
-            "override</button></div>"
-            "<p id=\"ov-status\" class=\"muted\"></p></section>"
-            "<section class=\"card\"><h2>Resolve preview</h2>"
-            "<div class=\"row\"><label>Chat<select id=\"rv-chat\" class=\"entry-box\"></select>"
-            "</label>"
-            "<button id=\"rv-show\" class=\"btn\" type=\"button\">Show what a send will "
-            "use</button></div>"
-            "<div id=\"rv-out\"></div></section>"
-            "<script src=\"/static/generation.js\"></script>")
-    return layout("Generation", body, user=user, active_tab="generation")
 
 
 def firstrun_page(user):

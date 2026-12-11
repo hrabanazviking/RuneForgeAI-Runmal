@@ -13,7 +13,7 @@ const els = {
   newChat: document.getElementById("new-chat"),
   status: document.getElementById("chat-status"),
 };
-const state = { chatId: null, sending: false, requestId: null };
+const state = { chatId: null, sending: false, requestId: null, characters: {}, chatCharacterId: null };
 
 function setStatus(text) { els.status.textContent = text || ""; }
 
@@ -75,12 +75,27 @@ async function api(path, options) {
   return resp.json();
 }
 
+/* Workstream R (2026-12-10, Volmarr's word): a character's words
+   are labelled with the character's actual name, never the generic
+   role. The engine payload's speaker_name wins when it carries
+   one; otherwise the open chat's character names the reply. The
+   word "Assistant" can only appear when a character is literally
+   named Assistant. Engine roles in stored data are untouched —
+   this maps at render only. */
+function speakerLabel(msg) {
+  if (msg.speaker_name) return msg.speaker_name;
+  if (msg.role === "assistant") {
+    return state.characters[state.chatCharacterId] || "Assistant";
+  }
+  return msg.role || "";
+}
+
 function renderMessage(msg) {
   const div = document.createElement("div");
   div.className = "msg " + (msg.role || "");
   const role = document.createElement("span");
   role.className = "role";
-  role.textContent = msg.role || "";
+  role.textContent = speakerLabel(msg);
   const text = document.createElement("span");
   text.textContent = msg.content || "";
   div.appendChild(role);
@@ -91,7 +106,9 @@ function renderMessage(msg) {
 async function loadCharacters() {
   const chars = await api("/webface/characters");
   els.chars.innerHTML = "";
+  state.characters = {};
   for (const ch of chars) {
+    state.characters[ch.id] = ch.name || ch.id;
     const opt = document.createElement("option");
     opt.value = ch.id;
     opt.textContent = ch.name || ch.id;
@@ -117,6 +134,12 @@ async function loadChats(selectId) {
 
 async function openChat(chatId) {
   state.chatId = chatId;
+  if (!Object.keys(state.characters).length) await loadCharacters().catch(() => {});
+  try {
+    const chats = await api("/webface/chats");
+    const row = chats.find((c) => c.id === chatId);
+    state.chatCharacterId = row ? (row.character_id || null) : null;
+  } catch (e) { state.chatCharacterId = null; }
   // W-11: the composer draft is PER CHAT.
   if (window.RunmalEntryBox) window.RunmalEntryBox.bindDraft(els.composer, "chat:" + chatId + ":composer");
   else els.composer.setAttribute("data-draft-key", "chat:" + chatId + ":composer");
@@ -260,7 +283,7 @@ function selectedMessage() {
 }
 
 function msgLabel(m) {
-  let label = (m.role || "") + ": " + (m.content || "").slice(0, 80);
+  let label = speakerLabel(m) + ": " + (m.content || "").slice(0, 80);
   const deck = (m.swipes || []).length;
   if (deck > 1) label += " · swipe " + ((m.swipe_id || 0) + 1) + " of " + deck;
   if (m.pinned) label += " · pinned";
@@ -569,24 +592,7 @@ on("a-regen", () => streamAction("/webface/chats/" + state.chatId + "/regenerate
 on("a-continue", actContinue); on("a-impersonate", actImpersonate);
 on("a-note", actNote); on("a-search", actSearch); on("a-checkpoints", actCheckpoints);
 
-/* W-04: preset quick-apply + first-run banner. */
-async function loadPresetQuickApply() {
-  const sel = document.getElementById("preset-select");
-  if (!sel) return;
-  const presets = await api("/webface/presets");
-  sel.innerHTML = "";
-  const none = document.createElement("option"); none.value = ""; none.textContent = "No preset (engine defaults)"; sel.appendChild(none);
-  for (const pr of presets) { const o = document.createElement("option"); o.value = pr.id; o.textContent = pr.name; sel.appendChild(o); }
-  const chats = await api("/webface/chats");
-  const chat = chats.find((c) => c.id === state.chatId);
-  sel.value = chat && chat.preset_id ? chat.preset_id : "";
-}
-async function applyPresetQuick() {
-  if (!state.chatId) { setStatus("Open a chat first, then apply a preset."); return; }
-  const sel = document.getElementById("preset-select");
-  const chat = await api("/webface/chats/" + state.chatId + "/preset", jsonOptions("POST", { preset_id: sel.value || null }));
-  setStatus(chat.preset_id ? "Preset applied to this chat." : "Preset cleared - engine defaults apply.");
-}
+/* First-run banner. */
 async function checkFirstRun() {
   const banner = document.getElementById("firstrun-banner");
   if (!banner) return;
@@ -595,14 +601,9 @@ async function checkFirstRun() {
     banner.hidden = !(s.first_run && !sessionStorage.getItem("firstrun-dismissed"));
   } catch (e) { banner.hidden = true; }
 }
-const _qa = document.getElementById("preset-apply");
-if (_qa) _qa.addEventListener("click", () => applyPresetQuick().catch((e) => setStatus("Error: " + e.message)));
 const _fd = document.getElementById("firstrun-dismiss");
 if (_fd) _fd.addEventListener("click", () => { sessionStorage.setItem("firstrun-dismissed", "1"); document.getElementById("firstrun-banner").hidden = true; });
-const _origOpenChat = openChat;
-openChat = async function (chatId) { await _origOpenChat(chatId); await loadPresetQuickApply().catch(() => {}); };
 checkFirstRun();
-loadPresetQuickApply().catch(() => {});
 if (window.location.hash.length > 1) { loadChats(window.location.hash.slice(1)).catch(() => {}); }
 
 /* W-12: the Model menu — pick which profile answers this chat,
