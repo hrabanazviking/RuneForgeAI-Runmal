@@ -166,3 +166,17 @@ Default branch `main` at [`0809e0aef9c7`](https://github.com/hrabanazviking/Rune
 6. In backends/retry.py stream_with_retry, distinguish a cancelled-before-first-output attempt in the attempt receipt from retryable provider failure, without initiating further attempts; use a fake cancelled stream.
 7. In backends/profile_migration.py apply_profile_migration, add a fixture where profile migration and optional chat repoint encounter a database write failure; require the caller's transaction to roll back both so chat identity cannot diverge from target creation.
 8. In backends/negotiation.py controls_dict, characterize deterministic serialization under permutations of supported sampler names; test two semantically equivalent model descriptions and compare the descriptor order.
+
+## 2026-12-28
+
+Default branch `main` at [`914f3c279761`](https://github.com/hrabanazviking/RuneForgeAI-Runmal/tree/914f3c279761bffac2a11b3c8d0a366c87723aa0); active.
+
+Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: Read-only static source/proposal review at pinned head; cumulative SAGA_IDEAS.md checked; no execution.
+
+1. In src/runmal/backends/retry.py stream_with_retry, check cancellation before invoking on_attempt or backend when cancellation is already set; fake backend records zero calls and no retry receipt.
+2. In src/runmal/backends/retry.py stream_with_retry, preserve the primary BackendError if stream.aclose itself raises after failure; synthetic iterator raises retryable error and close error, verify reported causal error chain.
+3. In src/runmal/backends/retry.py stream_with_retry, document whether max_attempts is per backend or absolute total, and add a public attempt-budget receipt showing primary and fallback counts; test bounded two-phase failures.
+4. In src/runmal/backends/retry.py AttemptRecord, expose attempt identity separately from shared request_id dedupe_key so observability can distinguish fallback attempt 1 from primary attempt 1 without changing persistence deduplication; compare two synthetic records.
+5. In src/runmal/backends/retry.py _wait, test cancellation at exact zero-delay branch versus cancellation during nonzero wait using synthetic Events, establishing no time-based external effects.
+
+Limitations: No tests run, no edits. Limited to inspected files and no padding to ten.
