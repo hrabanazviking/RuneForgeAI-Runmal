@@ -180,3 +180,20 @@ Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: Read-only sta
 5. In src/runmal/backends/retry.py _wait, test cancellation at exact zero-delay branch versus cancellation during nonzero wait using synthetic Events, establishing no time-based external effects.
 
 Limitations: No tests run, no edits. Limited to inspected files and no padding to ten.
+
+## 2026-12-29
+
+Default branch `main` at [`aaa0fb329aa9`](https://github.com/hrabanazviking/RuneForgeAI-Runmal/tree/aaa0fb329aa9596022c38a9b926713476c7ddd17); active.
+
+Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: Code: normalized backend events and logit_bias.py; cumulative ledger.
+
+1. In src/runmal/backends/events.py UsageUpdate, distinguish absent counts from invalid fractional, Boolean or negative values through a validated ingress constructor; test each with zero as valid.
+2. In events.py Done, make the absent usage update distinguishable from an explicit usage object containing only unknown fields in an event roundtrip fixture; avoid collapsing source evidence.
+3. In events.py TextDelta and ReasoningDelta, add roundtrip tests preserving independent Unicode deltas and order; confirm only TextDelta joins into the answer.
+4. In events.py ErrorEvent, require a nonempty code and a true Boolean retryability at the serialized boundary; test empty code, string false and valid values.
+5. In events.py, add an explicit versioned decoder paired with to_dict that rejects unknown event tags with a typed reason, rather than relying on ad-hoc consumer parsing; test all five event variants and an unknown tag.
+6. In src/runmal/backends/logit_bias.py plan_text_bias, apply a bounded input limit to the unresolved branch as well as the resolved map; a missing tokenizer should not allow arbitrarily large plans; test exactly the limit and one extra.
+7. In logit_bias.py validate_stop_sequences, consume at most MAX_STOP_SEQUENCES+1 entries from iterables rather than materializing a whole generator; test a counted generator and an overlimit input.
+8. In logit_bias.py resolve_generation_controls, check the merged and deduplicated stop count and lengths against the local limits rather than validating two independently valid lists only; test two disjoint sets with an over-limit union.
+
+Limitations: Static proposal-only review; no tests run. Fewer than ten where additional distinct evidence was insufficient.
