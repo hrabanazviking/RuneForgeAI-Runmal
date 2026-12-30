@@ -197,3 +197,44 @@ Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: Code: normali
 8. In logit_bias.py resolve_generation_controls, check the merged and deduplicated stop count and lengths against the local limits rather than validating two independently valid lists only; test two disjoint sets with an over-limit union.
 
 Limitations: Static proposal-only review; no tests run. Fewer than ten where additional distinct evidence was insufficient.
+
+
+## 2026-12-30
+
+Default branch `main` at [`eaa75cd95d51`](https://github.com/hrabanazviking/RuneForgeAI-Runmal/tree/eaa75cd95d511be27f5867cfef77e3afa2b534b7); public, active.
+
+Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: Static pinned-source review of src/runmal/backends/profile_migration.py; README and cumulative dated SAGA_IDEAS.md compared including December 29. No execution. Second sample: src/runmal/backends/negotiation.py. Compared prior ledger for these symbols.
+
+1. **src/runmal/backends/profile_migration.py _source_config** — Return malformed-config diagnostic instead of collapsing parse failure and absent configuration to same empty map.
+   - Payoff: Expose uncertainty in migration preview.
+   - Check: Invalid JSON vs empty config fixture.
+2. **src/runmal/backends/profile_migration.py plan_profile_migration** — Require explicit chat model choice if Ollama source has no model, instead of implicitly proceeding with empty target model.
+   - Payoff: Avoid unusable migrated profile.
+   - Check: Fixture with empty Ollama chat_model and no override.
+3. **src/runmal/backends/profile_migration.py plan_profile_migration** — Distinguish embedding credential must-be-rebound on unchanged embedding backend from cross-provider noninheritance warning.
+   - Payoff: Explain why retained modality may still need setup.
+   - Check: Source with only embedding secret ref and unchanged backend.
+4. **src/runmal/backends/profile_migration.py list_migratable_profiles** — Add stable tie ordering by profile ID for equal names, if model permits them.
+   - Payoff: Consistent selection display.
+   - Check: Synthetic two equal-name records.
+5. **src/runmal/backends/profile_migration.py apply_profile_migration** — Expose explicit source/target ID pair and original chat-reference count in migration receipt, so rollback is scoped and verifiable.
+   - Payoff: Useful rollback preview without altering history.
+   - Check: Fake selected and untouched chats across two users.
+6. **src/runmal/backends/negotiation.py negotiate_controls** — Represent an unavailable declared numeric limit distinctly from unsupported sampler.
+   - Payoff: Avoid disabling UI solely due to unknown context maximum.
+   - Check: Fixture model with null max_output_tokens and streaming supported.
+7. **src/runmal/backends/negotiation.py profile_from_capabilities** — Detect duplicate provider wire names among supported canonical controls before returning adapter profile.
+   - Payoff: Prevent accidental parameter overwrite.
+   - Check: Fake mapping two independent controls to same wire name.
+8. **src/runmal/backends/negotiation.py clamp_params** — Return warning objects with canonical field and before/after values alongside legacy strings.
+   - Payoff: Allow UI to associate changes with correct control.
+   - Check: Toy supported clamp and unsupported drop.
+9. **src/runmal/backends/negotiation.py filter_for_model** — Add consistency fixture checking supported declared sampler remains present through filter, UI descriptor and clamping with an alias.
+   - Payoff: Prevent divergent UI and backend behavior.
+   - Check: Toy alternate wire-name map.
+10. **src/runmal/backends/negotiation.py clamp_params** — Add cross-limit check for requested output exceeding effective context after separate clamping, with explicit refusal or narrower bound policy.
+   - Payoff: Avoid individually valid but collectively impossible request.
+   - Check: Synthetic 100-token context and 200-output cap.
+
+Coverage note: Ten qualifying proposals; bounded sample, no execution.
+
