@@ -238,3 +238,31 @@ Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: Static pinned
 
 Coverage note: Ten qualifying proposals; bounded sample, no execution.
 
+
+
+## 2026-12-31
+
+Default branch `main` at [`c341f0f08b8d`](https://github.com/hrabanazviking/RuneForgeAI-Runmal/tree/c341f0f08b8da1fc07aa9e2aa764de408ec68543); public, active.
+
+Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: bounded pinned-source sample and cumulative idea-ledger comparison. No execution.
+
+1. **src/runmal/backends/profile_migration.py plan_profile_migration** — Separate operator supplied model name from inferred placeholder in structured plan metadata
+   - Payoff: Improves UI clarity during migration
+   - Check: Fixtures explicit and inherited names
+2. **src/runmal/backends/profile_migration.py apply_profile_migration** — Expose preview-only plan digest and check it at application boundary when given by UI
+   - Payoff: Avoids applying a stale reviewed plan
+   - Check: Synthetic source edit between preview and apply
+3. **src/runmal/backends/negotiation.py negotiate_controls** — Add locale-neutral reason identifiers for unsupported features
+   - Payoff: Supports localized UI without parsing English
+   - Check: Compare two models with identical capability sets
+4. **src/runmal/backends/negotiation.py controls_dict** — Include capability schema revision or fingerprint in descriptor response
+   - Payoff: Detects stale cached UI controls
+   - Check: Two successive synthetic capability revisions
+5. **src/runmal/backends/events.py Done** — Define normalized reason vocabulary and preserve provider-specific finish reason separately
+   - Payoff: Lets clients distinguish stop, limit and provider-specific completion
+   - Check: Mock known/unknown finish reasons
+6. **src/runmal/backends/events.py UsageUpdate** — Define whether total is provider-reported or derived and record mismatch without overwriting values
+   - Payoff: Preserves evidence when counts disagree
+   - Check: Synthetic input/output sum different from reported total
+
+Coverage note: 6 qualifying public proposals; bounded sample, no code changes or tests executed.
