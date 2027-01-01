@@ -266,3 +266,43 @@ Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: bounded pinne
    - Check: Synthetic input/output sum different from reported total
 
 Coverage note: 6 qualifying public proposals; bounded sample, no code changes or tests executed.
+
+
+## 2027-01-01
+
+Default branch `main` at [`25adcb98c8de`](https://github.com/hrabanazviking/RuneForgeAI-Runmal/tree/25adcb98c8de30fa581f6951fe115b0fca8dc6ba); public, active.
+
+Proposal-only review by Sága | RuneForgeAI Research Skald. Scope: bounded pinned-source sample and cumulative idea-ledger comparison. No execution.
+
+1. **src/runmal/backends/models.py Capabilities** — Declared feature type validation: Normalize or reject malformed feature booleans and sampler identifiers at construction boundary.
+   - Payoff: Prevents inconsistent control surface.
+   - Check: Toy capability with string boolean and unknown sampler..
+2. **src/runmal/backends/models.py Capabilities** — Token quality metadata conformance: Check each token-count quality enum serializes consistently through model descriptors.
+   - Payoff: Keeps UI and backend estimates distinct.
+   - Check: Parameterize available enum values in fixture..
+3. **src/runmal/backends/models.py HealthStatus** — Latency status distinction: Represent unavailable latency separately from measured zero and normalize invalid values before serialization.
+   - Payoff: Improves doctor display.
+   - Check: Three synthetic health records: missing, zero, invalid nonfinite..
+4. **src/runmal/backends/models.py ModelInfo** — Stable pair identity: Expose explicit backend+model key for equal model IDs across providers.
+   - Payoff: Avoids UI selection collisions.
+   - Check: Two invented providers declare the same model ID..
+5. **src/runmal/backends/negotiation.py profile_from_capabilities** — Alias completeness diagnostics: Report supported samplers lacking provider mapping where the adapter declares explicit mapping mode.
+   - Payoff: Distinguishes canonical fallback from deliberately mapped controls.
+   - Check: Synthetic supported sampler and partial explicit alias map..
+6. **src/runmal/backends/negotiation.py clamp_params** — Idempotence test: Apply clamping twice and require equivalent final configuration with no second degradation warning.
+   - Payoff: Prevents repeat UI prompts for already settled configuration.
+   - Check: Synthetic unsupported sampler and bounded output..
+7. **src/runmal/backends/events.py UsageUpdate** — Nonnegative usage validation: Define typed handling for negative provider token counters while preserving unknown values as null.
+   - Payoff: Keeps accounting meaningful.
+   - Check: Fixture valid zero, missing and negative counters..
+8. **src/runmal/backends/events.py Done** — Terminal event consistency: Add stream fixture requiring one terminal Done or Error and no ordinary deltas afterward in service consumer contract.
+   - Payoff: Simplifies retry/success classification.
+   - Check: Toy successful and interrupted streams..
+9. **src/runmal/backends/events.py ErrorEvent** — Provider detail reference validation: Require opaque optional reference rather than direct arbitrary provider diagnostic content in UI event.
+   - Payoff: Keeps troubleshooting references portable and minimal.
+   - Check: Two synthetic opaque IDs and absent detail..
+10. **src/runmal/backends/events.py UsageUpdate** — Partial usage lifecycle fixture: Define whether successive updates replace or overlay known counters and preserve unknown status across a final partial receipt.
+   - Payoff: Prevent double-counted usage in streaming consumers.
+   - Check: Two toy updates and final usage receipt..
+
+Coverage note: 10 qualifying public proposals; bounded sample, no code changes or tests executed.
